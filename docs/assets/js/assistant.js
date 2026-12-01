@@ -114,8 +114,8 @@
       id: 'fleet',
       title: 'Fleet monitor dashboard',
       page: 'fleet-monitoring/',
-      keywords: 'fleet monitor dashboard subscribe wss browser live status online offline devices map alerts watch',
-      content: 'The documentation site carries a live fleet dashboard that subscribes to the alert and status topics over WebSocket directly from the browser - no server in between and no third-party script on the page. Point it at the same broker, fleet id and topic shape as the devices and it shows each device’s online state and its alerts as they arrive.'
+      keywords: 'fleet monitor dashboard subscribe wss ws websocket browser live status online offline devices map alerts watch own broker address url paste username password port listener never opened refused',
+      content: 'The documentation site carries a live fleet dashboard that subscribes to the alert and status topics over WebSocket directly from the browser - no server in between and no third-party script on the page. Point it at the same broker, fleet id and topic shape as the devices and it shows each device’s online state and its alerts as they arrive. A browser cannot open the mqtt:// or mqtts:// address the device uses: it needs the same broker’s WebSocket listener, which is a different port (EMQX: 8083 WS, 8084 WSS, path /mqtt). Paste any broker address into the Broker address box and the page fills in what carries over; a username and password go in their own fields and the password is never stored, so it is typed again after a disconnect. From the published HTTPS page only WSS works - for a broker with no certificate, run ./plxy.sh docs-preview and use ws:// from http://127.0.0.1:8001/.'
     },
     {
       id: 'detection',

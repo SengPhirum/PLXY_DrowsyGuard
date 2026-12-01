@@ -1,5 +1,58 @@
 # Changelog
 
+## 2026-12-01 - the fleet monitor takes the address you have, and says why it failed
+
+Prompted by pointing the fleet monitor at a private broker with a username and a
+password, reached at `mqtt://` on a forwarded port. Nothing about that worked, and
+the page's answer to all of it was "The connection failed".
+
+**A pasted broker address.** The modal has a **Broker address** box that takes
+`wss://`, `ws://`, `mqtt://`, `mqtts://` (and the Paho `tcp://` / `ssl://`
+spellings), with or without `user:password@`, and fills in the fields. An `mqtt://`
+address is the broker's raw TCP listener, which a browser cannot open, so 1883 and
+8883 move to the WebSocket ports beside them and any other port is carried over and
+**flagged** as the wrong one - in the modal, and in the failure message if it is
+tried anyway. Credentials are split at the *last* `@`, so a password containing `@`
+works unencoded; the box is rewritten without them, and a whole pasted address is
+read from the clipboard so the password is never drawn in a text field.
+
+**Failures are reported by how far they got**, which is the one thing a browser lets
+a page observe: never opened / opened then closed / no CONNACK within 10 s / accepted
+then lost. Each has its own message, and the message stays on screen through the
+retry instead of being replaced by "Opening the WebSocket…".
+
+**Bugs this found in the existing connection code**, each now pinned by a test that
+fails against the previous script:
+
+* A refused login showed "bad username or password" for an instant and then "The
+  connection closed" - the socket's close event overwrote the reason.
+* A refused *alert* subscription followed by a granted *status* one set the page to
+  "live", receiving nothing. SUBACKs are now matched to their subscription by packet
+  id; a refused status topic is reported without stopping the alerts.
+* Disconnect followed quickly by Connect left the old socket's close event to schedule
+  a retry: two connections with one client id, each making the broker drop the other.
+* `ws://` from an HTTPS page was reported as "not a valid WebSocket URL".
+* The backoff reset on every accepted CONNECT, so two tabs sharing a client id
+  redialled once a second for ever. It now resets only after a session lasts 20 s.
+* The **Connection URL** box was empty in every real browser: it was assigned through
+  `textContent`, which an `<input>` does not draw. The stub DOM could not tell.
+* While retrying, the button read "Connect" and disconnected when pressed.
+
+**New behaviour:** a PINGREQ nobody answers drops the connection as dead and
+reconnects (a NAT or forwarded port kills an idle link without telling either end);
+**Connect** asks for a missing password instead of sending none; **Save and connect**
+in the modal, which carries a held password across when the same user at the same
+host is being re-aimed (so correcting a wrong port is not answered with "bad username
+or password") and never to a different host; MQTT 5 "session taken over" stops
+instead of taking the session back.
+
+The password rules are unchanged and still pinned: memory only, never in storage,
+gone on disconnect - and now also gone on a refusal. `tests/fleet_page_harness.mjs`
+grew from 83 checks to 142, including a scripted WebSocket that drives the real
+connect path. Also run once by hand in headless Chrome against a local stub broker
+and a raw-TCP-only listener: paste, the TCP-port diagnosis, a live session with
+credentials, and a refused password all behaved as the harness says.
+
 ## 2026-09-05 - the documentation answers questions itself, privately
 
 Every docs page now carries an **Ask the docs** assistant (ported from the

@@ -66,9 +66,10 @@ def test_the_harness_reached_every_section(harness_output):
                     'parseAlert() rejects:', 'hostile payloads:', 'parseStatus():',
                     'de-duplication:', 'device state:', 'filters:',
                     'rendering edges:', 'settings:', 'message routing:',
-                    'clipboard:'):
+                    'broker address:', 'filling the form in:', 'why it failed:',
+                    'connection lifecycle:', 'clipboard:'):
         assert section in out, f'the harness never reached "{section}"'
-    assert out.count('  ok') >= 70, f'only {out.count("  ok")} checks ran:\n{out}'
+    assert out.count('  ok') >= 130, f'only {out.count("  ok")} checks ran:\n{out}'
 
 
 def test_the_page_and_the_script_agree_on_every_element():
@@ -168,6 +169,24 @@ def test_the_script_never_persists_a_password():
     # And the only writer must go through that list rather than storing the object.
     assert 'for (const k of PERSISTED) out[k] = s[k];' in js, (
         'saveSettings() no longer filters through PERSISTED')
+
+
+def test_a_pasted_address_cannot_leave_its_password_on_the_page():
+    """The address box takes `mqtt://user:secret@host`, because that is the form
+    people have. Two things then have to stay true in the source: the box is a place
+    the script writes the credential-free form back to, and the WebSocket URL the
+    page displays and offers to copy is built without the username or the password."""
+    js = SCRIPT.read_text(encoding='utf-8')
+    assert "$('fleet-broker-url').value = u.display;" in js, (
+        'applyBrokerUrl() no longer rewrites the address box without credentials')
+    build = re.search(r'function wsUrl\(s\) \{(.*?)\n  \}', js, flags=re.S)
+    assert build, 'wsUrl() has been renamed or removed'
+    for field in ('username', 'password'):
+        assert field not in build.group(1), f'wsUrl() puts the {field} in the URL'
+
+    # And the page says so next to the field, where somebody about to paste will look.
+    page = PAGE.read_text(encoding='utf-8')
+    assert 'It never contains the' in page
 
 
 def test_the_public_broker_is_labelled_wherever_it_appears():
