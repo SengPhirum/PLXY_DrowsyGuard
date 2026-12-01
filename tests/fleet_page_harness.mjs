@@ -1162,12 +1162,13 @@ run('each later stage reads differently, because it is a different event', () =>
   truthy(F.explainFailure('handshake', cfg()).includes('protocol version'), 'handshake');
   truthy(F.explainFailure('timeout', cfg()).includes('not an MQTT broker'), 'timeout');
 });
-run('a session that ended at once points at the client id', () => {
+run('a session that ended at once points at two clients being one', () => {
   const quick = F.explainFailure('lost', cfg(), {lived: 900});
-  truthy(quick.includes('same client id'), quick);
-  truthy(quick.includes('1 s after'), quick);
+  truthy(quick.includes('the same client'), quick);
+  truthy(quick.includes('closed it 1 s later'), quick);
+  truthy(quick.includes('this page stops'), 'it does not say that it will give up');
   const late = F.explainFailure('lost', cfg(), {lived: 3600000});
-  truthy(!late.includes('client id'), late);
+  truthy(!late.includes('same client'), late);
 });
 
 // ========================================================================== //
@@ -1589,7 +1590,7 @@ run('the backoff only starts over once a session has lasted', () => {
     now += 2000;
     last().end();
     truthy(note().includes('Retrying in 4 s'), `the backoff reset: ${note()}`);
-    truthy(note().includes('same client id'), note());
+    truthy(note().includes('the same client'), note());
     // Accepted and held for a minute: a real session, so a fresh start.
     fire((t) => !t.every);
     last().open();
@@ -1602,13 +1603,133 @@ run('the backoff only starts over once a session has lasted', () => {
     Date.now = realNow;
   }
 });
+// Three sessions the broker accepts and then closes within seconds, with a clock the
+// test controls. `before` runs once, on the first session, while it is still live.
+const kickedThreeTimes = (now, before) => {
+  goLive();
+  if (before) before(last());
+  for (let i = 0; i < 3; i++) {
+    now.t += 3000;
+    last().end();
+    if (i < 2) {
+      fire((t) => !t.every);
+      last().open();
+      last().recv(...CONNACK_OK);
+    }
+  }
+};
+const withClock = (start, fn) => {
+  const realNow = Date.now;
+  const now = {t: start};
+  Date.now = () => now.t;
+  try { fn(now); } finally { Date.now = realNow; }
+};
+
+run('accepted and then closed, three times running, and the page stops', () => {
+  // The log this came from: "login accepted by the broker", then "the broker closed
+  // the connection" 1 to 7 seconds later, for ever. The broker was seeing this page
+  // and the DEVICE as one client and keeping whichever connected last - so every
+  // retry here knocked a drowsiness alarm off its broker, and the alerts it was
+  // sending never arrived because it was only connected while this page was not.
+  withClock(5000000, (now) => {
+    form({username: 'fleet-reader', password: 'pw', 'client-id': 'van-1'});
+    goLive();
+    now.t += 4000;
+    last().end();
+    eq(F.state.connection, 'retrying', 'after one');
+    truthy(note().includes('the same client'), note());
+    fire((t) => !t.every);
+    last().open();
+    last().recv(...CONNACK_OK);
+    now.t += 4000;
+    last().end();
+    eq(F.state.connection, 'retrying', 'after two');
+    fire((t) => !t.every);
+    last().open();
+    last().recv(...CONNACK_OK);
+    now.t += 4000;
+    last().end();
+    eq(F.state.connection, 'error', 'after three');
+    eq(F.link().wanted, false, 'it is still redialling');
+    const said = note();
+    truthy(said.startsWith('Stopped after 3 tries'), said);
+    truthy(said.includes('knocking another client off'), said);
+    // Both ways two clients end up being one. The second is the one nobody finds by
+    // comparing client ids, because the ids are different.
+    truthy(said.includes('Client ID "van-1"') && said.includes('names this page'), said);
+    truthy(said.includes('uses the username as the client id')
+        && said.includes('logs in as "fleet-reader"'), said);
+    const made = FakeWS.made.length;
+    fire(() => true);
+    eq(FakeWS.made.length, made, 'a retry fired after it stopped');
+    eq(F.link().hasPassword, false, 'the password outlived the connection');
+    eq(field('fleet-connect').textContent, 'Connect', 'button');
+  });
+});
+run('a device that fell off as the page connected is named as the likely other one', () => {
+  withClock(6000000, (now) => {
+    const will = JSON.stringify({schema: 'drowsyguard.status.v1', device_id: 'van-7',
+                                 online: false, reason: 'last-will'});
+    const topic = 'plxy/drowsyguard/demo-fleet/van-7/status';
+    form({username: 'fleet-reader', password: 'pw'});
+    kickedThreeTimes(now, (ws) => {
+      const body = [0x00, topic.length, ...str(topic), ...str(will)];
+      ws.recv(0x31, ...F.encodeVarInt(body.length), ...body);
+    });
+    eq(F.state.connection, 'error', 'state');
+    truthy(note().includes('Device van-7 was reported offline by its Last Will'), note());
+    truthy(note().includes('if that device should be online'), 'stated as a certainty');
+    // Without one, no device is named: there is no suspect to make up.
+    form({username: 'fleet-reader', password: 'pw'});
+    kickedThreeTimes(now);
+    eq(F.state.connection, 'error', 'state, second time');
+    truthy(!note().includes('Last Will'), `a suspect from nowhere: ${note()}`);
+  });
+});
+run('one session that lasts wipes the count, and so does pressing Connect', () => {
+  withClock(7000000, (now) => {
+    form();
+    const cycle = (ms) => {
+      now.t += ms;
+      last().end();
+      fire((t) => !t.every);
+      last().open();
+      last().recv(...CONNACK_OK);
+    };
+    goLive();
+    cycle(3000);
+    cycle(3000);
+    cycle(60000);            // a real session: a broker restart is not a takeover
+    cycle(3000);
+    cycle(3000);
+    truthy(F.state.connection !== 'error', 'it stopped although one session lasted');
+    now.t += 3000;
+    last().end();
+    eq(F.state.connection, 'error', 'three more in a row');
+    // And a person pressing Connect has changed something, or wants another look.
+    press('fleet-connect');
+    last().open();
+    last().recv(...CONNACK_OK);
+    now.t += 3000;
+    last().end();
+    eq(F.state.connection, 'retrying', 'the count carried over a deliberate Connect');
+  });
+});
+run('with no username there is one cause to name, not two', () => {
+  withClock(8000000, (now) => {
+    form();
+    kickedThreeTimes(now);
+    truthy(note().startsWith('Stopped after 3 tries'), note());
+    truthy(!note().includes('logs in as'), note());
+  });
+});
 run('MQTT 5: "session taken over" stops instead of redialling', () => {
   form({version: '5'});
   const ws = goLive();
   eq(F.state.connection, 'subscribed', 'live');
   ws.recv(0xe0, 0x02, 0x8e, 0x00);
   eq(F.state.connection, 'error', 'state');
-  truthy(note().includes('same client id'), note());
+  truthy(note().includes('took it over') && note().includes('Client ID'), note());
   ws.end();
   fire(() => true);
   eq(FakeWS.made.length, 1, 'it took the session back, and so on for ever');

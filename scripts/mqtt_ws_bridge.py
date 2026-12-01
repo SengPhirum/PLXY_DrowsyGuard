@@ -88,6 +88,9 @@ WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
 BROKER_CLOSED = 'the broker closed the connection'
+# An accepted session the broker ends sooner than this is called what it nearly always
+# is. The same threshold the page uses before it trusts a session (STABLE_MS).
+TAKEOVER_S = 20.0
 
 TCP_SCHEMES = {'mqtt': False, 'tcp': False, 'mqtts': True, 'ssl': True, 'tls': True}
 
@@ -597,12 +600,23 @@ class Bridge:
                 why = 'connection lost'
         # "The broker closed the connection" is true of three different events, and
         # the one it is decides what somebody does next.
+        lived = time.monotonic() - started
         if why == BROKER_CLOSED:
             if watch.refused:
                 why = 'the broker closed the connection after refusing the login'
             elif watch.level is not None and watch.code is None:
                 why = ('the broker closed the connection without answering the login '
                        '- try the other protocol version on the page')
+            elif watch.code == 0 and lived < TAKEOVER_S:
+                # The second real use: "accepted", then "closed" a few seconds later,
+                # over and over. A broker keeps one connection per client, and closes
+                # the old one without a word when a new one claims to be the same
+                # client - so this is what the page and a device look like when the
+                # broker cannot tell them apart.
+                why = (f'the broker closed an ACCEPTED session after {lived:.0f} s. It '
+                       'does that when another client connects as the same client: '
+                       'the same client id, or a broker that uses the username as '
+                       'the client id while a device logs in as the same user')
         try:
             writer.write(close_frame(code))
             await writer.drain()
@@ -610,7 +624,7 @@ class Bridge:
             pass
         await _close(up_writer)
         self.log(f'{tag} closed  {why}; {sent[0]} B to the broker, {sent[1]} B back, '
-                 f'{time.monotonic() - started:.0f} s')
+                 f'{lived:.0f} s')
 
     async def _browser_to_broker(self, reader, writer, up_writer, sent, watch) -> str:
         while True:

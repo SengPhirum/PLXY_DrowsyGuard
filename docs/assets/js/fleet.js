@@ -1036,7 +1036,43 @@
     alertsOk: false,
     statusRefused: false,
     drop: null,
+    // Accepted, then closed by the broker within seconds - how many times running.
+    flaps: 0,
+    // A device whose Last Will arrived during the current session, and the one
+    // remembered from the last session that ended that way.
+    willFrom: '',
+    suspect: '',
   };
+
+  // A broker keeps one connection per client. When a second one arrives claiming to
+  // be the same client, the first is closed without a word (MQTT 3.1.1 has no way to
+  // say why) - and the client that was thrown off reconnects and returns the favour.
+  // From here that looks like a login that works and a connection that will not
+  // stay up, and every retry does the same to the OTHER client. When the other
+  // client is a device, this page is what keeps knocking a drowsiness alarm off its
+  // broker, and the reason its alerts never show up here: it is only ever connected
+  // while this page is not. So it is given this many tries, and then it stops.
+  const TAKEOVER_LIMIT = 3;
+
+  // What to say, and it has to name both ways two clients end up being one. The
+  // second is the one nobody finds by comparing client ids, because they differ.
+  function sameClientText(s, lead) {
+    let msg = lead + ' A broker does this when a second client connects as the SAME '
+        + 'client: it keeps the newer one. Either something else is using the Client '
+        + `ID "${s.clientId}" - a device, if its id was typed here; this field names `
+        + 'this page, not the device to watch - ';
+    msg += s.username
+        ? `or the broker uses the username as the client id and a device logs in as "${s.username}" too. `
+            + 'Give this page a Client ID of its own; if that changes nothing, a '
+            + 'username of its own on the broker.'
+        : 'or the broker identifies clients some other way. Give this page a Client '
+            + 'ID of its own.';
+    if (conn.suspect) {
+      msg += ` Device ${conn.suspect} was reported offline by its Last Will as this `
+          + 'page connected: if that device should be online, it is the other client.';
+    }
+    return msg;
+  }
 
   function settings() {
     return {
@@ -1148,10 +1184,11 @@
     }
     if (stage === 'lost') {
       if (lived < STABLE_MS) {
-        return 'The broker closed the connection '
-            + `${Math.max(1, Math.round(lived / 1000))} s after accepting it. If this `
-            + 'repeats, another client is using the same client id - a second tab of '
-            + 'this page does it.';
+        return 'The broker accepted this connection and closed it '
+            + `${Math.max(1, Math.round(lived / 1000))} s later. If that repeats, the `
+            + 'broker is treating this page and another client as the same client, '
+            + 'and each one connecting throws the other off - after '
+            + `${TAKEOVER_LIMIT} in a row this page stops.`;
       }
       return 'The connection to the broker was lost.';
     }
@@ -1221,6 +1258,8 @@
     conn.version = s.version;
     conn.wanted = true;
     conn.retry = 0;
+    conn.flaps = 0;
+    conn.suspect = '';
     conn.lastFailure = '';
     clearTimeout(conn.retryTimer);
     openSocket(s);
@@ -1234,6 +1273,7 @@
     conn.subs.clear();
     conn.alertsOk = false;
     conn.statusRefused = false;
+    conn.willFrom = '';
     // On a retry the reason for the last failure stays on screen. An unreachable
     // host takes the browser twenty seconds to give up on, and a note that reads
     // "Opening the WebSocket…" for twenty seconds out of every twenty-one says
@@ -1287,7 +1327,20 @@
       // resetting it on every accepted CONNECT meant a client being thrown off as
       // fast as it connected - two tabs sharing a client id - redialled once a
       // second, for ever.
-      if (lived >= STABLE_MS) conn.retry = 0;
+      if (lived >= STABLE_MS) {
+        conn.retry = 0;
+        conn.flaps = 0;
+      }
+      if (stage === 'lost' && lived < STABLE_MS) {
+        conn.flaps++;
+        if (conn.willFrom) conn.suspect = conn.willFrom;
+        if (conn.flaps >= TAKEOVER_LIMIT) {
+          fail(sameClientText(s, `Stopped after ${TAKEOVER_LIMIT} tries, so as not to `
+              + 'keep knocking another client off the broker. Each time the broker '
+              + 'accepted this page and closed the connection seconds later.'));
+          return;
+        }
+      }
       conn.retry = Math.min(conn.retry + 1, 6);
       const wait = Math.min(30000, 1000 * Math.pow(2, conn.retry - 1));
       conn.lastFailure = explainFailure(stage, s, {lived: lived});
@@ -1486,9 +1539,8 @@
       // MQTT 5 only. Two of the reasons mean "do not come back like this", and
       // without them the close that follows is retried in a loop.
       if (p.code === 0x8e) {
-        fail('The broker ended this session because another client connected with '
-            + 'the same client id. Two tabs of this page share one - give one of '
-            + 'them a different client id.');
+        fail(sameClientText(s, 'The broker ended this session and said why: another '
+            + 'client took it over.'));
       } else if (p.code === 0x87) {
         fail('The broker ended the session: this user is not authorised.');
       }
@@ -1518,6 +1570,10 @@
         state.counters.rejected++;
       } else {
         ingestStatus(st);
+        // Remembered for one purpose: if this session is about to be closed by the
+        // broker, a device that dropped by its Last Will just now is the likeliest
+        // "other client" there is.
+        if (st.online === false && st.reason === 'last-will') conn.willFrom = st.deviceId;
       }
       render();
       return;

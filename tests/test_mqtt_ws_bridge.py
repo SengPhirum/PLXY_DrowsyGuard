@@ -796,6 +796,29 @@ def test_an_accepted_login_is_logged_as_one():
     assert any('login   accepted by the broker' in line for line in lines), lines
 
 
+def test_an_accepted_session_the_broker_then_closes_is_named_for_what_it_is():
+    """The second real log: "login accepted", then "the broker closed the connection"
+    a few seconds later, again and again - which reads as an unstable bridge. It is a
+    broker keeping one connection per client and being shown two that it takes for
+    the same one: the page and a device. The line has to say so, because nothing
+    else on screen will."""
+    _frames, lines = _login_through_the_bridge(
+        FakeBroker(hang_up_after_connack=True), username='fleet-reader', password='pw-123')
+    log = '\n'.join(lines)
+    assert 'login   accepted by the broker' in log
+    assert 'closed an ACCEPTED session after' in log, log
+    assert 'the same client id' in log
+    assert 'uses the username as the client id' in log
+    assert 'refusing the login' not in log
+
+
+def test_the_bridge_and_the_page_agree_on_how_short_is_too_short():
+    js = FLEET_JS.read_text(encoding='utf-8')
+    m = re.search(r'const STABLE_MS = (\d+);', js)
+    assert m, 'STABLE_MS in fleet.js has been renamed or removed'
+    assert int(m.group(1)) == int(bridge.TAKEOVER_S * 1000)
+
+
 def test_a_broker_that_hangs_up_without_answering_is_a_third_thing():
     _frames, lines = _login_through_the_bridge(
         FakeBroker(answer=False), username='fleet-reader', password='pw-123')

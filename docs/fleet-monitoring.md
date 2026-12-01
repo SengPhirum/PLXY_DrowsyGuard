@@ -177,8 +177,9 @@ to this topic since you connected.</p>
 
     <label class="fleet-field"><span>Client ID</span>
       <input id="fleet-client-id" autocomplete="off" spellcheck="false">
-      <span class="fleet-hint">Must be unique on the broker. Two clients sharing one
-      disconnect each other in turn.</span></label>
+      <span class="fleet-hint">Names <b>this page</b> to the broker - not the device
+      to watch, which the topic chooses. It must be unlike every device's: two clients
+      sharing one throw each other off in turn. The generated one is safe.</span></label>
 
     <p class="fleet-warn-box" id="fleet-auth-note" hidden>This connection has a
     username and no password. The password is never stored, so it has to be typed
@@ -347,6 +348,12 @@ second time to go without one, for a broker that really does take a username onl
 A login the broker refuses brings this form back with the reason at the top of it,
 including whether a password was sent at all.
 
+Give the page **its own user** on the broker where you can, rather than the device's.
+Some brokers treat the username as the client identity, and then the page and the
+device logging in as one user throw each other off the broker in turn - the page will
+not stay connected and the device's alerts never arrive. A user that can only read is
+also all a dashboard should have.
+
 If the broker restricts topics per user, that user needs permission to *subscribe* to
 the alert topic and to the status topic. It needs nothing else: this page never
 publishes. A refused alert topic stops the connection and names the topic; a refused
@@ -438,7 +445,7 @@ which is **how far the attempt got**, and that is usually enough to name the cau
 | "Connection refused: bad username or password" | what it says. When it adds "No password was sent", the password was simply not typed again - it is never stored |
 | "The broker refused the subscription to ..." | the user may connect but may not read that topic. On a shared broker, the topic is restricted |
 | live, with "The broker refused the status topic" | alerts will arrive; the online/offline dots will not, until that user may read the status topic |
-| "The broker closed the connection *n* s after accepting it" | another client is using the same client id - a second tab of this page does it. Change the client id in one of them |
+| "The broker accepted this connection and closed it *n* s later", then "Stopped after 3 tries" | the broker sees this page and another client as the **same client** and keeps only the newer one - so each reconnect also knocks the other off, which is why a device's alerts never arrive. Either they share a client id, or the broker uses the *username* as the client id and both log in as one user. See [Troubleshooting](troubleshooting.md#the-fleet-monitor-connects-then-drops) |
 | "The broker stopped answering pings" | the connection died without either end being told, which a NAT or a forwarded port does to an idle link. The page reconnects by itself |
 | "Nothing answered at ws://127.0.0.1:8765, on this machine" | the [local bridge](#the-local-bridge) is not running - or, from the published page, the browser was not allowed to reach it |
 | "The local bridge is running, but it could not reach the broker" | the bridge itself said so. Its window gives the reason: the address it was started with, or no route from this machine |
