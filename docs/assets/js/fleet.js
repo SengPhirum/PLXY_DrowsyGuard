@@ -39,7 +39,20 @@
 // in localStorage because retyping them at every demonstration is the difference
 // between a tool and a chore; the password is not, and the field is emptied after a
 // connect. A documentation page that persisted broker credentials in a browser
-// profile would be a worse idea than the feature it is documenting.
+// profile would be a worse idea than the feature it is documenting. A password that
+// arrives inside a pasted address - mqtt://user:secret@host - goes to the same
+// variable by the same route, and the address box is rewritten without it.
+//
+// ADDRESSES, AND SAYING WHY IT FAILED
+// -----------------------------------
+// What somebody has in their hand is the address the DEVICE uses: mqtt://host:1883.
+// What a browser needs is the same broker's WebSocket listener, which is a different
+// scheme and nearly always a different port. So the modal takes a pasted address in
+// any of the forms people have, fills in what carries over, and says plainly what
+// does not. And because a browser reports every WebSocket failure as the same bare
+// event, the page keeps track of how far each attempt got - never opened, opened and
+// then closed, accepted and then lost - which is the only evidence there is, and is
+// usually enough to name the cause.
 'use strict';
 
 (function () {
@@ -195,10 +208,20 @@
       // anything >= 0x80 in 5. A broker that refuses the subscription answers here
       // rather than by closing the socket, and a page that ignored it would sit
       // there looking connected and receiving nothing.
-      const code = body.length ? body[body.length - 1] : 0x80;
-      return {type: type, granted: code, ok: code < 0x80};
+      // The packet id comes first and says WHICH subscription this answers. That
+      // matters because this page makes two - alerts and status - and treating the
+      // answers as interchangeable let a granted status topic paint over a refused
+      // alert one: a page that says "live" and will never receive an alert.
+      const code = body.length > 2 ? body[body.length - 1] : 0x80;
+      return {type: type, packetId: body.length >= 2 ? (body[0] << 8) | body[1] : 0,
+              granted: code, ok: code < 0x80};
     }
     if (type === T.PINGRESP) return {type: type};
+    if (type === T.DISCONNECT) {
+      // Broker to client exists only in MQTT 5, and its first byte is the reason the
+      // broker is about to close the socket - the one time it says so in words.
+      return {type: type, code: body.length > 0 ? body[0] : 0};
+    }
     if (type === T.PUBLISH) {
       const qos = (header >> 1) & 0x03;
       let at = 0;
@@ -621,9 +644,11 @@
         retrying: 'Reconnecting with an increasing delay.',
       }[state.connection] || '';
     }
-    $('fleet-connect').textContent = (state.connection === 'subscribed'
-        || state.connection === 'open' || state.connection === 'connecting')
-        ? 'Disconnect' : 'Connect';
+    // 'retrying' belongs in this list: the page is still trying, so the button has to
+    // be the way to make it stop. It used to read "Connect" there and disconnect when
+    // pressed.
+    $('fleet-connect').textContent = ['subscribed', 'open', 'connecting', 'retrying']
+        .includes(state.connection) ? 'Disconnect' : 'Connect';
   }
 
   let renderPending = false;
@@ -732,24 +757,236 @@
   }
 
   // ======================================================================== //
+  // the broker address
+  // ======================================================================== //
+  // false = plaintext, true = TLS. The first table is the listeners a DEVICE uses and
+  // a browser cannot: raw TCP. `tcp://` and `ssl://` are the Paho spellings of the
+  // same two, and they get pasted as often as the others.
+  const TCP_SCHEMES = {mqtt: false, tcp: false, mqtts: true, ssl: true, tls: true};
+  const WS_SCHEMES = {ws: false, wss: true};
+
+  // An IPv4 literal or a bracketed IPv6 one. It matters for exactly one message: a
+  // certificate is issued for a name, so WSS to a bare address fails the TLS
+  // handshake unless the broker's certificate lists that address - and the browser
+  // reports that as the same anonymous failure as a wrong port.
+  function isIpHost(host) {
+    const h = String(host || '');
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || /^\[[0-9a-f:.]+\]$/i.test(h);
+  }
+
+  // Browsers treat loopback as trustworthy, so an HTTPS page MAY open ws:// to it.
+  // Warning about mixed content there would be warning about something that works.
+  function isLoopbackHost(host) {
+    const h = String(host || '').toLowerCase();
+    return h === 'localhost' || h.endsWith('.localhost') || h === '[::1]'
+        || /^127(\.\d{1,3}){3}$/.test(h);
+  }
+
+  function isMixedContent(s) {
+    return typeof location !== 'undefined' && location.protocol === 'https:'
+        && !s.secure && !isLoopbackHost(s.host);
+  }
+
+  // Percent-decoding, when it is percent-encoding. A password pasted raw may hold a
+  // "%" that is not an escape at all, and decodeURIComponent throws on those - in
+  // which case the text is taken as it stands rather than refused.
+  function unescapeUrl(v) {
+    try {
+      return decodeURIComponent(v);
+    } catch (e) {
+      return v;
+    }
+  }
+
+  // One pasted address into its parts, or {ok:false, error}. Written by hand rather
+  // than with `new URL()`: that parser treats mqtt:// as an opaque scheme in some
+  // engines and a hierarchical one in others, and this has to mean the same thing in
+  // the test harness as it does in a phone browser.
+  function parseBrokerUrl(text) {
+    const raw = clean(typeof text === 'string' ? text : '', 600);
+    if (!raw) return {ok: false, error: 'Paste or type a broker address first.'};
+
+    let rest = raw;
+    let scheme = '';
+    const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(rest);
+    if (m) {
+      scheme = m[1].toLowerCase();
+      rest = rest.slice(m[0].length);
+    }
+    const isTcp = Object.prototype.hasOwnProperty.call(TCP_SCHEMES, scheme);
+    const isWs = Object.prototype.hasOwnProperty.call(WS_SCHEMES, scheme);
+    if (scheme && !isTcp && !isWs) {
+      return {ok: false, error: `"${scheme}://" is not a broker address. Use wss://, `
+          + 'ws://, mqtts:// or mqtt://.'};
+    }
+
+    // Credentials end at the LAST "@", not the first. A URL parser would insist a
+    // password's own "@" be written %40, and nobody pasting a broker address has done
+    // that; splitting at the first one turns the tail of the password into the host
+    // and the failure into "connection failed", which sends people to check a port.
+    // The cost is a path containing "@", which an MQTT listener does not have.
+    let username = '';
+    let password = '';
+    const at = rest.lastIndexOf('@');
+    if (at >= 0) {
+      const info = rest.slice(0, at);
+      rest = rest.slice(at + 1);
+      const colon = info.indexOf(':');
+      username = clean(unescapeUrl(colon < 0 ? info : info.slice(0, colon)), 64);
+      password = colon < 0 ? '' : unescapeUrl(info.slice(colon + 1));
+    }
+
+    const cut = rest.search(/[/?#]/);
+    const authority = cut < 0 ? rest : rest.slice(0, cut);
+    const tail = cut < 0 ? '' : rest.slice(cut);
+    let host = authority;
+    let portText = '';
+    if (authority.startsWith('[')) {
+      // A bracketed IPv6 literal, whose own colons are not port separators.
+      const end = authority.indexOf(']');
+      const after = end < 0 ? '' : authority.slice(end + 1);
+      if (end < 0 || (after && !after.startsWith(':'))) {
+        return {ok: false, error: 'That IPv6 address is not closed with a "]".'};
+      }
+      host = authority.slice(0, end + 1);
+      portText = after.slice(1);
+    } else {
+      const colon = authority.lastIndexOf(':');
+      if (colon >= 0) {
+        host = authority.slice(0, colon);
+        portText = authority.slice(colon + 1);
+      }
+    }
+    host = clean(host, 96);
+    if (!host || /[\s\\]/.test(host)) {
+      return {ok: false, error: 'There is no host name in that address.'};
+    }
+    let port = 0;
+    if (portText !== '') {
+      if (!/^\d{1,5}$/.test(portText) || Number(portText) < 1
+          || Number(portText) > 65535) {
+        return {ok: false, error: `"${clean(portText, 12)}" is not a port number.`};
+      }
+      port = Number(portText);
+    }
+    // The path only, never the query: a query string on a broker address is where a
+    // token lives, and the path is one of the fields this page remembers.
+    const path = isTcp ? '' : clean((/^\/[^?#]*/.exec(tail) || [''])[0], 64);
+
+    return {
+      ok: true,
+      scheme: scheme,
+      transport: isTcp ? 'tcp' : isWs ? 'ws' : '',
+      // null when the address had no scheme to say: the Scheme field is left alone.
+      secure: isTcp ? TCP_SCHEMES[scheme] : isWs ? WS_SCHEMES[scheme] : null,
+      host: host,
+      port: port,
+      path: path,
+      username: username,
+      password: password,
+      // What goes back in the box: everything that was understood, minus the
+      // credentials. A password is not left on screen in a text field.
+      display: (scheme ? scheme + '://' : '') + host + (port ? ':' + port : '') + path,
+    };
+  }
+
+  // Fill the form in from a pasted address. An mqtt:// address is accepted, because
+  // that is the one people have - but its port is the broker's TCP listener, and the
+  // only honest thing to do with it is carry it over and say it is the wrong one.
+  function applyBrokerUrl(text) {
+    const u = parseBrokerUrl(text);
+    if (!u.ok) {
+      setText('fleet-url-note', u.error);
+      return u;
+    }
+    const portBox = $('fleet-port');
+    $('fleet-host').value = u.host;
+    if (u.secure !== null) $('fleet-secure').value = u.secure ? 'wss' : 'ws';
+    const secure = $('fleet-secure').value !== 'ws';
+    delete portBox.dataset.tcp;
+
+    let said = 'Filled in from that address.';
+    if (u.transport === 'tcp') {
+      const tcpPort = u.port || (u.secure ? 8883 : 1883);
+      said = `${u.scheme}:// is the broker's raw TCP listener - the one the device `
+          + 'uses, and one a browser cannot open. ';
+      if (tcpPort === 1883 || tcpPort === 8883) {
+        // The conventional pair. EMQX's numbering, which is also what the device's
+        // own modal offers, so it is right more often than it is wrong - and it is
+        // said to be a guess.
+        portBox.value = String(secure ? DEMO.wss : DEMO.ws);
+        said += `The port is set to ${portBox.value}, the usual WebSocket listener `
+            + `beside ${tcpPort}; change it if your broker uses another.`;
+      } else {
+        // An unconventional port says nothing about where the WebSocket listener is.
+        // Carried over and marked, so the modal and any failure can both say so.
+        portBox.value = String(tcpPort);
+        portBox.dataset.tcp = String(tcpPort);
+        said += `Replace port ${tcpPort} with the port of the broker's WebSocket `
+            + 'listener.';
+      }
+    } else {
+      if (u.port) portBox.value = String(u.port);
+      // No port in a ws:// or wss:// address means the scheme's own default, exactly
+      // as it would in a browser's address bar.
+      else if (u.transport === 'ws') portBox.value = u.secure ? '443' : '80';
+      if (u.path) $('fleet-path').value = u.path;
+    }
+    if (u.username) $('fleet-username').value = u.username;
+    if (u.password) {
+      $('fleet-password').value = u.password;
+      $('fleet-auth-note').hidden = true;
+      said += ' The password went into its own field and is not stored.';
+    }
+    $('fleet-broker-url').value = u.display;
+    setText('fleet-url-note', said);
+    refreshDerived();
+    return u;
+  }
+
+  // ======================================================================== //
   // the connection
   // ======================================================================== //
+  const CONNACK_TIMEOUT_MS = 10000;
+  // How long a session has to last before the backoff starts again from one second.
+  // See the close handler in openSocket().
+  const STABLE_MS = 20000;
+
   const conn = {
     ws: null,
     buf: new Uint8Array(0),
     version: 4,
     packetId: 1,
     ping: null,
+    awaitingPong: false,
     retry: 0,
     retryTimer: null,
+    connackTimer: null,
     wanted: false,
     password: '',          // in memory only, and cleared on disconnect
+    host: '',              // who that password was typed for
+    username: '',
+    // How far the current attempt got. A browser reports every WebSocket failure as
+    // the same bare event, so this is the only evidence there is about the cause.
+    opened: false,         // the WebSocket upgrade succeeded
+    acked: false,          // the broker accepted CONNECT
+    ackedAt: 0,
+    why: '',               // set when this page closes the socket itself
+    lastFailure: '',
+    subs: new Map(),       // SUBSCRIBE packet id -> 'alerts' | 'status'
+    alertsOk: false,
+    statusRefused: false,
+    drop: null,
   };
 
   function settings() {
     return {
       host: clean($('fleet-host').value, 96) || DEMO.host,
       port: num($('fleet-port').value, 1, 65535, DEMO.wss),
+      // The port an mqtt:// address was pasted with, when it was not a conventional
+      // one. While the Port field still holds it, the page knows the connection is
+      // aimed at a TCP listener and says so instead of "connection failed".
+      tcpPort: num($('fleet-port').dataset.tcp, 1, 65535, 0),
       path: clean($('fleet-path').value, 64) || DEMO.path,
       secure: $('fleet-secure').value !== 'ws',
       topic: clean($('fleet-topic').value, 200) || DEFAULT_TOPIC,
@@ -767,8 +1004,8 @@
   // and no longer. A documentation page that wrote broker credentials into a browser
   // profile would be a worse idea than the feature it documents.
   const STORE_KEY = 'drowsyguard.fleet.v1';
-  const PERSISTED = ['host', 'port', 'path', 'secure', 'topic', 'statusTopic',
-                     'clientId', 'username', 'version', 'qos'];
+  const PERSISTED = ['host', 'port', 'tcpPort', 'path', 'secure', 'topic',
+                     'statusTopic', 'clientId', 'username', 'version', 'qos'];
 
   function saveSettings(s) {
     try {
@@ -787,6 +1024,9 @@
     $('fleet-host').value = clean(s.host, 96) || DEMO.host;
     $('fleet-secure').value = s.secure === false ? 'ws' : 'wss';
     $('fleet-port').value = num(s.port, 1, 65535, s.secure === false ? DEMO.ws : DEMO.wss);
+    const tcp = num(s.tcpPort, 1, 65535, 0);
+    if (tcp) $('fleet-port').dataset.tcp = String(tcp);
+    else delete $('fleet-port').dataset.tcp;
     $('fleet-path').value = clean(s.path, 64) || DEMO.path;
     $('fleet-topic').value = clean(s.topic, 200) || DEFAULT_TOPIC;
     $('fleet-status-topic').value = clean(s.statusTopic, 200)
@@ -798,6 +1038,7 @@
     $('fleet-qos').value = String(num(s.qos, 0, 1, 1));
     // Never restored. There is nothing to restore it from.
     $('fleet-password').value = '';
+    $('fleet-broker-url').value = '';
     refreshDerived();
   }
 
@@ -813,42 +1054,182 @@
     render();
   }
 
-  function connect() {
+  const MIXED_MESSAGE = 'This page is served over HTTPS, so the browser blocked the '
+      + 'plaintext ws:// connection before it was attempted. Use WSS - or open the '
+      + 'documentation from your own machine over http:// (./plxy.sh docs-preview), '
+      + 'where ws:// is allowed.';
+
+  // Why an attempt ended, from how far it got. `stage` is the furthest point reached:
+  // 'socket' (the WebSocket never opened), 'handshake' (opened, no CONNACK), 'lost'
+  // (accepted, then closed), or one of the reasons this page closes a socket itself.
+  // None of these is a guess about what the browser will not say; each is a different
+  // thing that observably happened.
+  function explainFailure(stage, s, info) {
+    const lived = info && info.lived > 0 ? info.lived : 0;
+    if (stage === 'timeout') {
+      return 'The socket opened, but nothing answered the MQTT CONNECT within '
+          + `${CONNACK_TIMEOUT_MS / 1000} s. Whatever is listening on port ${s.port} `
+          + 'accepts WebSocket and is not an MQTT broker - a reverse proxy pointed '
+          + 'at the wrong backend looks like this.';
+    }
+    if (stage === 'silent') {
+      return 'The broker stopped answering pings, so the connection was dropped as '
+          + 'dead rather than left looking live.';
+    }
+    if (stage === 'garbled') {
+      return 'The broker sent something this client could not parse.';
+    }
+    if (stage === 'lost') {
+      if (lived < STABLE_MS) {
+        return 'The broker closed the connection '
+            + `${Math.max(1, Math.round(lived / 1000))} s after accepting it. If this `
+            + 'repeats, another client is using the same client id - a second tab of '
+            + 'this page does it.';
+      }
+      return 'The connection to the broker was lost.';
+    }
+    if (stage === 'handshake') {
+      return 'The socket opened, then closed before the broker answered the MQTT '
+          + 'CONNECT. Try the other protocol version; a broker also does this to a '
+          + 'client id it will not accept.';
+    }
+    // 'socket': the WebSocket never opened at all.
+    if (isMixedContent(s)) return MIXED_MESSAGE;
+    if (s.tcpPort > 0 && s.port === s.tcpPort) {
+      return `Nothing on port ${s.port} answered a WebSocket handshake. That port `
+          + 'came from an mqtt:// address, which is the broker\'s raw TCP listener: '
+          + 'the device can use it and a browser cannot. Set the port of the '
+          + 'broker\'s WebSocket listener instead.';
+    }
+    let msg = 'The WebSocket never opened. Check the host, the port and the path - '
+        + 'the port has to be the broker\'s WebSocket listener, which is not the '
+        + '1883 or 8883 one the device uses.';
+    if (s.secure && isIpHost(s.host)) {
+      msg += ' WSS to a bare IP address also needs a certificate issued for that '
+          + 'address.';
+    }
+    return msg;
+  }
+
+  // `held` is a password already in memory for a connection that is being re-aimed -
+  // see the Save and connect button. The field wins when it has something in it.
+  function connect(held) {
     const s = settings();
     saveSettings(s);
-    conn.password = s.password;
+    conn.password = s.password || held || '';
+    conn.host = s.host;
+    conn.username = s.username;
+    // Not carried in the settings object: that is captured by the socket handlers
+    // for as long as they retry, and conn.password is the one place it is cleared.
+    delete s.password;
     // Emptied immediately. The value lives in conn.password for the life of the tab
     // and the field stops being a place a screenshot can disclose it from.
     $('fleet-password').value = '';
+    $('fleet-auth-note').hidden = true;
     conn.version = s.version;
     conn.wanted = true;
+    conn.retry = 0;
+    conn.lastFailure = '';
+    clearTimeout(conn.retryTimer);
     openSocket(s);
   }
 
   function openSocket(s) {
     let ws;
-    setState('connecting');
+    conn.opened = false;
+    conn.acked = false;
+    conn.why = '';
+    conn.subs.clear();
+    conn.alertsOk = false;
+    conn.statusRefused = false;
+    // On a retry the reason for the last failure stays on screen. An unreachable
+    // host takes the browser twenty seconds to give up on, and a note that reads
+    // "Opening the WebSocket…" for twenty seconds out of every twenty-one says
+    // nothing about what is wrong.
+    setState('connecting', conn.lastFailure ? conn.lastFailure + ' Trying again…' : '');
     try {
       // 'mqtt' is the subprotocol the MQTT-over-WebSocket binding requires. A broker
       // that does not see it will refuse the upgrade, which surfaces here as an
       // immediate close with no explanation - so it is not optional.
       ws = new WebSocket(wsUrl(s), 'mqtt');
     } catch (e) {
-      setState('error', 'That address is not a valid WebSocket URL.');
+      // Thrown synchronously for two different things: a URL that cannot be parsed,
+      // and - in most browsers - ws:// from an HTTPS page. Neither gets better by
+      // being tried again.
+      conn.wanted = false;
+      conn.ws = null;
+      conn.password = '';
+      setState('error', isMixedContent(s) ? MIXED_MESSAGE
+          : 'That address is not a valid WebSocket URL. Check the host and the path.');
       return;
     }
     ws.binaryType = 'arraybuffer';
     conn.ws = ws;
     conn.buf = new Uint8Array(0);
 
+    const closed = () => {
+      // Every handler below starts with this test. A socket this page has already
+      // let go of - by Disconnect, by a refusal, by the watchdog - still fires its
+      // events later, and one that scheduled a retry then would open a second
+      // connection beside the new one, with the same client id, each making the
+      // broker throw the other off.
+      if (conn.ws !== ws) return;
+      conn.ws = null;
+      stopPing();
+      clearTimeout(conn.connackTimer);
+      if (!conn.wanted) {
+        // An 'error' state already carries the reason; "closed" would erase it.
+        if (state.connection !== 'error') setState('closed');
+        return;
+      }
+      const stage = conn.why
+          || (conn.acked ? 'lost' : conn.opened ? 'handshake' : 'socket');
+      const lived = conn.acked ? Date.now() - conn.ackedAt : 0;
+      // Exponential backoff, capped, exactly as the firmware does it and for the
+      // same reason: a broker that is down should not be dialled every second by
+      // every dashboard watching it. It starts over only once a session has LASTED:
+      // resetting it on every accepted CONNECT meant a client being thrown off as
+      // fast as it connected - two tabs sharing a client id - redialled once a
+      // second, for ever.
+      if (lived >= STABLE_MS) conn.retry = 0;
+      conn.retry = Math.min(conn.retry + 1, 6);
+      const wait = Math.min(30000, 1000 * Math.pow(2, conn.retry - 1));
+      conn.lastFailure = explainFailure(stage, s, {lived: lived});
+      setState('retrying',
+          `${conn.lastFailure} Retrying in ${Math.round(wait / 1000)} s.`);
+      clearTimeout(conn.retryTimer);
+      conn.retryTimer = setTimeout(() => {
+        if (conn.wanted && !conn.ws) openSocket(s);
+      }, wait);
+    };
+    // Close from this side, for a stated reason, without waiting for the close
+    // handshake: on a connection that has gone dead it would never complete, and the
+    // retry would wait on the very thing that is broken.
+    conn.drop = (why) => {
+      if (conn.ws !== ws) return;
+      conn.why = why;
+      closed();
+      try { ws.close(); } catch (e) { /* already gone */ }
+    };
+
     ws.onopen = () => {
+      if (conn.ws !== ws) return;
+      conn.opened = true;
       setState('open');
       send(encodeConnect({
         clientId: s.clientId, username: s.username, password: conn.password,
         keepalive: 60, version: s.version,
       }));
+      // An open socket proves a WebSocket server, not an MQTT one. Without this a
+      // proxy that accepts the upgrade and forwards it nowhere leaves the page on
+      // "handshaking…" until somebody closes the tab.
+      clearTimeout(conn.connackTimer);
+      conn.connackTimer = setTimeout(() => {
+        if (conn.ws === ws && !conn.acked) conn.drop('timeout');
+      }, CONNACK_TIMEOUT_MS);
     };
     ws.onmessage = (msg) => {
+      if (conn.ws !== ws) return;
       let chunk;
       try {
         chunk = new Uint8Array(msg.data instanceof ArrayBuffer ? msg.data
@@ -856,6 +1237,8 @@
       } catch (e) {
         return;
       }
+      // Any byte at all is proof of life, which is all the ping is asking for.
+      conn.awaitingPong = false;
       // A WebSocket frame boundary has nothing to do with a packet boundary, so the
       // remainder is carried between messages rather than assumed away.
       const merged = new Uint8Array(conn.buf.length + chunk.length);
@@ -869,37 +1252,21 @@
         // already lost, and everything after would be noise presented as data.
         state.counters.rejected++;
         conn.buf = new Uint8Array(0);
-        try { ws.close(); } catch (err) { /* already closing */ }
-        setState('error', 'The broker sent something this client could not parse.');
+        conn.drop('garbled');
         return;
       }
       conn.buf = merged.subarray(out.consumed);
-      for (const p of out.packets) handlePacket(p, s);
-    };
-    ws.onerror = () => {
-      // The browser deliberately does not say why - it would be a cross-origin
-      // information leak - so this cannot be more specific than it is, and pretending
-      // otherwise would send people looking in the wrong place.
-      setState('error', 'The connection failed. Check the host, the port and the '
-          + 'path; a page served over HTTPS can only use WSS.');
-    };
-    ws.onclose = () => {
-      stopPing();
-      if (!conn.wanted) {
-        setState('closed');
-        return;
+      for (const p of out.packets) {
+        handlePacket(p, s);
+        if (conn.ws !== ws) break;       // that packet ended the connection
       }
-      // Exponential backoff, capped, exactly as the firmware does it and for the
-      // same reason: a broker that is down should not be dialled every second by
-      // every dashboard watching it.
-      conn.retry = Math.min(conn.retry + 1, 6);
-      const wait = Math.min(30000, 1000 * Math.pow(2, conn.retry - 1));
-      setState('retrying', `Disconnected. Retrying in ${Math.round(wait / 1000)} s.`);
-      clearTimeout(conn.retryTimer);
-      conn.retryTimer = setTimeout(() => {
-        if (conn.wanted) openSocket(s);
-      }, wait);
     };
+    // No onerror, on purpose. The browser deliberately puts nothing in that event -
+    // a reason would be a cross-origin information leak - and a close always follows
+    // it. The close handler knows how far the attempt got, which is the only thing
+    // there is to report; an error handler that set a message first only had it
+    // overwritten a moment later.
+    ws.onclose = closed;
   }
 
   function send(bytes) {
@@ -908,40 +1275,100 @@
     } catch (e) { /* the close handler deals with it */ }
   }
 
+  // Stop, and say why. For the failures that trying again cannot fix: a refused
+  // password stays refused, and redialling with it is how an account gets locked.
+  // The socket is let go of BEFORE it is closed, so its close event - which arrives
+  // later - cannot replace the reason with "The connection closed", which is what
+  // used to happen to every refused login.
+  function fail(message) {
+    const ws = conn.ws;
+    conn.wanted = false;
+    conn.ws = null;
+    clearTimeout(conn.retryTimer);
+    clearTimeout(conn.connackTimer);
+    stopPing();
+    try {
+      if (ws) ws.close();
+    } catch (e) { /* already going */ }
+    // The password does not outlive the connection, however it ended.
+    conn.password = '';
+    setState('error', message);
+  }
+
   const CONNACK_REASONS = {
-    1: 'the broker refused this protocol version',
+    1: 'the broker refused this protocol version - try the other one',
     2: 'the broker rejected the client id',
     3: 'the broker is unavailable',
     4: 'bad username or password',
     5: 'not authorised',
-    132: 'the broker refused this protocol version',
+    128: 'the broker gave no reason',
+    132: 'the broker refused this protocol version - try the other one',
     133: 'the broker rejected the client id',
     134: 'bad username or password',
     135: 'not authorised',
+    136: 'the broker is unavailable',
+    137: 'the broker is busy',
+    138: 'this client is banned',
     151: 'the broker applied a quota limit',
+    159: 'the broker is limiting how fast clients may connect',
   };
+  const AUTH_REFUSALS = [4, 5, 134, 135];
+
+  // The refusal, plus the one thing this page knows that the broker does not: what
+  // it actually sent. "Bad username or password" after a reconnect is nearly always
+  // no password at all, because this page will not keep one.
+  function refusal(code, s, sentPassword) {
+    let msg = CONNACK_REASONS[code] || `reason code ${code}`;
+    if (AUTH_REFUSALS.includes(code)) {
+      if (!s.username) {
+        msg += '. No username was sent; this broker wants one, and a password';
+      } else if (!sentPassword) {
+        msg += '. No password was sent - this page never stores one, so it has to '
+            + 'be typed again in Configure MQTT';
+      } else {
+        msg += '. Check both, and that this user is allowed to connect';
+      }
+    }
+    return 'Connection refused: ' + msg + '.';
+  }
+
+  const STATUS_REFUSED = 'Subscribed to alerts. The broker refused the status topic, '
+      + 'so the online/offline dots will stay grey - this user is probably not '
+      + 'allowed to read it.';
 
   function handlePacket(p, s) {
     if (p.type === T.CONNACK) {
+      clearTimeout(conn.connackTimer);
       if (p.code !== 0) {
-        conn.wanted = false;
-        setState('error', 'Connection refused: '
-            + (CONNACK_REASONS[p.code] || `reason code ${p.code}`));
-        try { conn.ws.close(); } catch (e) { /* already going */ }
+        fail(refusal(p.code, s, conn.password !== ''));
         return;
       }
-      conn.retry = 0;
+      conn.acked = true;
+      conn.ackedAt = Date.now();
       subscribe(s);
       startPing();
       return;
     }
     if (p.type === T.SUBACK) {
-      if (!p.ok) {
-        setState('error', 'The broker refused the subscription. On a shared broker '
-            + 'that usually means the topic is not permitted.');
+      const what = conn.subs.get(p.packetId) || 'alerts';
+      conn.subs.delete(p.packetId);
+      if (what === 'status') {
+        // Not fatal. The alerts still arrive; only the dots lose their meaning, and
+        // the note says so rather than leaving them grey without explanation.
+        conn.statusRefused = !p.ok;
+      } else if (!p.ok) {
+        fail(`The broker refused the subscription to ${s.topic}. With a username `
+            + 'that usually means its access rules do not allow reading that topic; '
+            + 'on a shared broker, that the topic is restricted.');
         return;
+      } else {
+        conn.alertsOk = true;
       }
-      setState('subscribed');
+      // "Live" means the ALERT subscription was granted, and nothing less.
+      if (conn.alertsOk) {
+        conn.lastFailure = '';
+        setState('subscribed', conn.statusRefused ? STATUS_REFUSED : '');
+      }
       return;
     }
     if (p.type === T.PUBLISH) {
@@ -951,17 +1378,30 @@
       handleMessage(p);
       return;
     }
+    if (p.type === T.DISCONNECT) {
+      // MQTT 5 only. Two of the reasons mean "do not come back like this", and
+      // without them the close that follows is retried in a loop.
+      if (p.code === 0x8e) {
+        fail('The broker ended this session because another client connected with '
+            + 'the same client id. Two tabs of this page share one - give one of '
+            + 'them a different client id.');
+      } else if (p.code === 0x87) {
+        fail('The broker ended the session: this user is not authorised.');
+      }
+      return;
+    }
     if (p.type === T.PINGRESP) return;
   }
 
   function subscribe(s) {
-    const topics = [s.topic];
+    const topics = [[s.topic, 'alerts']];
     // The status topic is subscribed separately rather than folded into one wildcard:
     // they carry different documents, and a single filter broad enough for both would
     // also match anything else a shared broker has under that prefix.
-    if (s.statusTopic && s.statusTopic !== s.topic) topics.push(s.statusTopic);
-    for (const t of topics) {
+    if (s.statusTopic && s.statusTopic !== s.topic) topics.push([s.statusTopic, 'status']);
+    for (const [t, what] of topics) {
       const id = conn.packetId = (conn.packetId % 65535) + 1;
+      conn.subs.set(id, what);
       send(encodeSubscribe(t, s.qos, id, conn.version));
     }
   }
@@ -992,9 +1432,22 @@
 
   function startPing() {
     stopPing();
+    conn.awaitingPong = false;
     // Half the 60 s keepalive announced in CONNECT. A broker disconnects a client
     // that has been silent for 1.5x the keepalive, and this page sends nothing else.
-    conn.ping = setInterval(() => send(encodePingreq()), 30000);
+    conn.ping = setInterval(() => {
+      // The other half of a keepalive, and the half that was missing: a ping nobody
+      // answered. A connection through a NAT or a forwarded port can die without
+      // either end being told - the socket stays "open" and the page stays "live",
+      // receiving nothing, until the tab is reloaded. One whole interval with not a
+      // byte back is that.
+      if (conn.awaitingPong) {
+        if (conn.drop) conn.drop('silent');
+        return;
+      }
+      conn.awaitingPong = true;
+      send(encodePingreq());
+    }, 30000);
   }
 
   function stopPing() {
@@ -1005,14 +1458,28 @@
   function disconnect() {
     conn.wanted = false;
     clearTimeout(conn.retryTimer);
+    clearTimeout(conn.connackTimer);
     stopPing();
     send(encodeDisconnect());
+    // Let go of before it is closed, so the socket's own close event - which comes
+    // later, possibly after the next Connect - finds nothing of this page's to act on.
+    const ws = conn.ws;
+    conn.ws = null;
     try {
-      if (conn.ws) conn.ws.close();
+      if (ws) ws.close();
     } catch (e) { /* nothing to do */ }
     // The password does not outlive the connection.
     conn.password = '';
+    conn.lastFailure = '';
     setState('closed');
+  }
+
+  // What the tests may know about the connection: how far it got, and never the
+  // password it holds.
+  function link() {
+    return {wanted: conn.wanted, opened: conn.opened, acked: conn.acked,
+            retry: conn.retry, socket: conn.ws !== null,
+            hasPassword: conn.password !== ''};
   }
 
   // ======================================================================== //
@@ -1020,7 +1487,11 @@
   // ======================================================================== //
   function refreshDerived() {
     const s = settings();
-    setText('fleet-url', wsUrl(s));
+    // .value, not textContent: this is an <input>, and text assigned to an input's
+    // textContent becomes a child node that is never drawn. The box was empty in
+    // every real browser, while the Copy button - which falls back to textContent -
+    // went on working, so nothing looked broken enough to be noticed.
+    $('fleet-url').value = wsUrl(s);
     // The status topic follows the alert topic unless it has been edited: they are
     // the same tree, and keeping them in step by hand is a step nobody remembers.
     const derived = s.topic.replace(/\/alerts$/, '/status');
@@ -1031,14 +1502,26 @@
     // A page served over HTTPS may not open a plaintext WebSocket. Saying so here is
     // the difference between a five-second fix and an afternoon: the browser's own
     // error for it is a bare "connection failed".
-    const mixed = typeof location !== 'undefined' && location.protocol === 'https:'
-        && !s.secure;
-    $('fleet-mixed-note').hidden = !mixed;
+    $('fleet-mixed-note').hidden = !isMixedContent(s);
+    // Shown for as long as the Port field still holds the port an mqtt:// address
+    // was pasted with, and gone the moment it is changed to anything else.
+    const tcp = s.tcpPort > 0 && s.port === s.tcpPort;
+    $('fleet-tcp-note').hidden = !tcp;
+    if (tcp) {
+      setText('fleet-tcp-note', `Port ${s.port} came from an mqtt:// address. That is `
+          + 'the broker\'s raw TCP listener - what the device connects to - and a '
+          + 'browser can only use the broker\'s WebSocket listener, which is a '
+          + 'different port (8083 or 8084 on EMQX; whichever listener is set to '
+          + '"protocol websockets" on Mosquitto). If the broker is behind a router, '
+          + 'that port has to be forwarded as well. Put it in the Port field.');
+    }
+    $('fleet-ip-note').hidden = !(s.secure && isIpHost(s.host));
   }
 
   function openModal() {
     $('fleet-modal').classList.add('is-open');
     $('fleet-modal').setAttribute('aria-hidden', 'false');
+    $('fleet-auth-note').hidden = true;
     refreshDerived();
   }
 
@@ -1058,16 +1541,79 @@
     });
 
     $('fleet-connect').addEventListener('click', () => {
-      if (conn.wanted) disconnect();
-      else { connect(); closeModal(); }
+      if (conn.wanted) {
+        disconnect();
+        return;
+      }
+      // A username with no password is nearly always a password that was typed once
+      // and - by design - not kept: after a Disconnect, a refusal or a reload the
+      // field is empty again. Connecting anyway earns "bad username or password"
+      // from the broker, which reads as a wrong password rather than a missing one.
+      // So ask for it first. The modal's own button goes ahead without one, for the
+      // broker that really does take a username alone.
+      if (clean($('fleet-username').value, 64) && !$('fleet-password').value) {
+        openModal();
+        $('fleet-auth-note').hidden = false;
+        $('fleet-password').focus();
+        return;
+      }
+      connect();
+      closeModal();
     });
+    $('fleet-modal-connect').addEventListener('click', () => {
+      // "Save and connect": whatever is in the form now is what should be running.
+      //
+      // A password held for an attempt that is still going is carried across, when
+      // the field is empty and it is still the same user at the same host. That is
+      // the same connection being re-aimed - the port corrected, the path, the topic
+      // - and the field was emptied by the first attempt, so without this, fixing a
+      // wrong port is answered with "bad username or password". It is never carried
+      // to a different host: a password goes where it was typed for and nowhere else.
+      const s = settings();
+      const held = conn.wanted && !s.password && s.username === conn.username
+          && s.host === conn.host ? conn.password : '';
+      if (conn.wanted) disconnect();
+      connect(held);
+      closeModal();
+    });
+    $('fleet-password').addEventListener('input', () => {
+      $('fleet-auth-note').hidden = true;
+    });
+
+    const urlBox = $('fleet-broker-url');
+    urlBox.addEventListener('paste', (e) => {
+      const text = e && e.clipboardData && e.clipboardData.getData
+          ? e.clipboardData.getData('text') : '';
+      // Only a whole address is intercepted. That is the case where a password may
+      // be in it, and taking it straight from the clipboard means it is never drawn
+      // in a text box at all. Anything shorter is pasted normally and read when the
+      // box loses focus or the button is pressed.
+      if (!/:\/\/|@/.test(text)) return;
+      e.preventDefault();
+      applyBrokerUrl(text);
+    });
+    urlBox.addEventListener('change', () => {
+      if (urlBox.value) applyBrokerUrl(urlBox.value);
+    });
+    urlBox.addEventListener('keydown', (e) => {
+      if (e && e.key === 'Enter') {
+        e.preventDefault();
+        applyBrokerUrl(urlBox.value);
+      }
+    });
+    $('fleet-broker-url-apply').addEventListener('click', () => {
+      applyBrokerUrl(urlBox.value);
+    });
+
     $('fleet-demo-preset').addEventListener('click', () => {
       $('fleet-host').value = DEMO.host;
       $('fleet-secure').value = 'wss';
       $('fleet-port').value = String(DEMO.wss);
+      delete $('fleet-port').dataset.tcp;
       $('fleet-path').value = DEMO.path;
       $('fleet-username').value = '';
       $('fleet-password').value = '';
+      urlBox.value = '';
       refreshDerived();
     });
 
@@ -1163,6 +1709,7 @@
     parsePacket, clean, num, parseAlert, parseStatus, deviceFromTopic, ingestAlert,
     ingestStatus, isDuplicate, state, render, ago, uptime, riskBand, wsUrl,
     settings, loadSettings, saveSettings, handleMessage, handlePacket, copyToClipboard,
-    refreshDerived, T,
+    refreshDerived, T, parseBrokerUrl, applyBrokerUrl, explainFailure, isIpHost,
+    isLoopbackHost, connect, disconnect, link,
   };
 })();

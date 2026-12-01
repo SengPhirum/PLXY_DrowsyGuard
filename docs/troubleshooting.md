@@ -407,19 +407,56 @@ alert over because the outbox lock was busy. It should be zero always; the criti
 section is a 96-byte copy. If it is not, something is holding that mutex far longer
 than it should.
 
-### The fleet monitor says "The connection failed" immediately
+### The fleet monitor will not connect { #the-fleet-monitor-will-not-connect }
 
-Three causes, in order of likelihood:
+A browser deliberately says nothing about why a WebSocket failed — a reason would be a
+cross-origin information leak. So the page reports **how far the attempt got**, which
+it can observe, and each stage has a different cause.
 
-1. **`ws://` from an HTTPS page.** The published documentation is served over HTTPS, so
-   a plaintext WebSocket is blocked before it is attempted. Use **WSS**. The page warns
-   about this in the modal.
-2. **Wrong port or path.** EMQX serves WSS on 8084 at `/mqtt`.
-3. **The broker does not offer WebSocket.** A broker with only 1883 and 8883 open
-   cannot be reached from a browser at all — a browser cannot open a raw MQTT socket.
+**"The WebSocket never opened"**, or **"Nothing on port *n* answered a WebSocket
+handshake"** — nothing at that host, port and path speaks WebSocket. In order of
+likelihood:
 
-The browser deliberately does not say which; a detailed WebSocket error would be a
-cross-origin information leak. That is why the page cannot be more specific either.
+1. **The port is the broker's TCP listener.** `mqtt://host:1883` is the address the
+   *device* uses; a browser cannot open a raw MQTT socket and needs the broker's
+   WebSocket listener, which is a different port. EMQX: 8083 for WS, 8084 for WSS, at
+   `/mqtt`. Mosquitto: whichever `listener` is set to `protocol websockets`. When the
+   port came from a pasted `mqtt://` address, the page says so in as many words.
+2. **The WebSocket port is not reachable.** A broker behind a router or a port-forward
+   needs that port forwarded too. Forwarding only the TCP listener is why a device
+   connects and the page does not.
+3. **WSS to a bare IP address.** The certificate has to be issued for that address, and
+   most are issued for a name. Use the broker's host name.
+4. **The broker does not offer WebSocket at all.** A broker with only 1883 and 8883
+   open cannot be reached from a browser.
+
+**"the browser blocked the plaintext ws:// connection"** — the published documentation
+is served over HTTPS, so a plaintext WebSocket is refused before it is attempted. Use
+**WSS**, or run `./plxy.sh docs-preview` and open the page from
+`http://127.0.0.1:8001/`, where `ws://` is allowed. That second route is the practical
+one for a broker with no certificate.
+
+**"The socket opened, then closed before the broker answered"** — a WebSocket server
+is there, and it did not accept the MQTT CONNECT. Switch between MQTT 3.1.1 and MQTT 5.
+
+**"nothing answered the MQTT CONNECT within 10 s"** — the port accepts WebSocket and is
+not an MQTT broker. A reverse proxy pointed at the wrong backend looks like this.
+
+**"Connection refused: bad username or password"** — what it says, with one addition
+worth reading: when it ends "No password was sent", the password was not wrong, it was
+missing. The page never stores one, so it has to be typed again after a disconnect or a
+reload. **Connect** asks for it in that case rather than sending none.
+
+### The fleet monitor connects, then drops
+
+**"The broker closed the connection *n* s after accepting it"** — another client is
+using the same client id, and the broker is throwing each off in turn. A second tab of
+the fleet monitor does it, because the client id is remembered per browser. Change it
+in one of them. The retry delay keeps growing while this happens, on purpose.
+
+**"The broker stopped answering pings"** — the connection died without either end
+being told, which a NAT or a forwarded port does to an idle link. The page notices
+within a minute, drops the dead socket and reconnects by itself.
 
 ### The fleet monitor connects, but no cards appear
 
@@ -432,8 +469,14 @@ the earlier silence was simply no alerts firing.
 
 ### "The broker refused the subscription"
 
-The broker allowed the connection but not that topic. On a shared broker that is a
-topic restriction; use your own.
+The broker allowed the connection but not that topic. With a username, that user's
+access rules do not let it read the topic — it needs permission to *subscribe* to the
+alert topic and the status topic, and nothing else. On a shared broker it is a topic
+restriction; use your own.
+
+The page tells the two topics apart. A refused **alert** topic stops the connection and
+names the topic. A refused **status** topic leaves the page live and says the
+online/offline dots will stay grey.
 
 ### "messages rejected" is climbing on the fleet monitor
 

@@ -317,7 +317,25 @@ run('CONNACK with a session already present', () => {
 });
 run('SUBACK granted', () => {
   const out = F.decodePackets(new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x01]), 4);
-  eq(out.packets[0], {type: F.T.SUBACK, granted: 1, ok: true}, 'SUBACK');
+  eq(out.packets[0], {type: F.T.SUBACK, packetId: 1, granted: 1, ok: true}, 'SUBACK');
+});
+run('SUBACK reports WHICH subscription it answers', () => {
+  // The page makes two, alerts and status. Without the packet id their answers are
+  // interchangeable, and a granted status topic paints over a refused alert one.
+  const out = F.decodePackets(new Uint8Array([0x90, 0x03, 0x12, 0x34, 0x80]), 4);
+  eq(out.packets[0].packetId, 0x1234, 'packet id');
+  eq(out.packets[0].ok, false, 'refused');
+  // MQTT 5 puts a property length between the id and the reason code.
+  const v5 = F.decodePackets(new Uint8Array([0x90, 0x04, 0x00, 0x07, 0x00, 0x01]), 5);
+  eq([v5.packets[0].packetId, v5.packets[0].ok], [7, true], 'MQTT 5');
+  // A SUBACK with an id and no reason code is not a grant.
+  const short = F.decodePackets(new Uint8Array([0x90, 0x02, 0x00, 0x01]), 4);
+  eq(short.packets[0].ok, false, 'no reason code');
+});
+run('a broker DISCONNECT carries its reason (MQTT 5)', () => {
+  const out = F.decodePackets(new Uint8Array([0xe0, 0x02, 0x8e, 0x00]), 5);
+  eq(out.packets[0], {type: F.T.DISCONNECT, code: 0x8e}, 'session taken over');
+  eq(F.decodePackets(new Uint8Array([0xe0, 0x00]), 5).packets[0].code, 0, 'normal');
 });
 run('SUBACK refused - 0x80 in 3.1.1, and anything above it in 5', () => {
   // A broker that refuses a subscription answers here rather than by closing the
@@ -872,6 +890,697 @@ run('a rejected message is counted rather than hidden', () => {
   eq(F.state.counters.rejected, 2, 'rejected');
   eq(store.get('fleet-count-rejected').textContent, '2', 'shown on the page');
 });
+
+// ========================================================================== //
+// the broker address - what people paste, and what a browser can do with it
+// ========================================================================== //
+// Every address below is a documentation one: example.com, and 203.0.113.0/24 and
+// 2001:db8::/32, which are reserved for exactly this. Nothing here is a real broker.
+const field = (id) => store.get(id);
+const P = F.parseBrokerUrl;
+
+console.log('\nbroker address:');
+run('the address the device uses is understood, and marked as TCP', () => {
+  const u = P('mqtt://broker.example.com:1883');
+  eq([u.ok, u.transport, u.secure, u.host, u.port],
+     [true, 'tcp', false, 'broker.example.com', 1883], 'mqtt');
+  const t = P('mqtts://broker.example.com');
+  eq([t.transport, t.secure, t.port], ['tcp', true, 0], 'mqtts with no port');
+  eq(P('tcp://h.example:1883').transport, 'tcp', 'the Paho spelling');
+  eq(P('ssl://h.example:8883').secure, true, 'the Paho TLS spelling');
+  eq(P('MQTT://H.example:1883').scheme, 'mqtt', 'schemes are case-insensitive');
+});
+run('a WebSocket address keeps its path', () => {
+  const u = P('wss://broker.example.com:8084/mqtt');
+  eq([u.transport, u.secure, u.host, u.port, u.path],
+     ['ws', true, 'broker.example.com', 8084, '/mqtt'], 'wss');
+  eq(P('ws://localhost:9001').path, '', 'no path means leave the field alone');
+  eq(P('ws://localhost:9001').secure, false, 'ws is plaintext');
+});
+run('an address with no scheme leaves the scheme undecided', () => {
+  const u = P('broker.example.com:8084/mqtt');
+  eq([u.ok, u.secure, u.host, u.port, u.path],
+     [true, null, 'broker.example.com', 8084, '/mqtt'], 'bare host');
+  eq(P('broker.example.com').port, 0, 'no port');
+});
+run('credentials are split off and never shown back', () => {
+  const u = P('mqtt://fleet-reader:s3cret@broker.example.com:1883');
+  eq([u.username, u.password, u.host, u.port],
+     ['fleet-reader', 's3cret', 'broker.example.com', 1883], 'user and password');
+  eq(u.display, 'mqtt://broker.example.com:1883', 'what goes back in the box');
+  truthy(!u.display.includes('s3cret') && !u.display.includes('fleet-reader'),
+      'the credentials are in the display form');
+  eq(P('mqtt://fleet-reader@h.example').password, '', 'a username alone');
+});
+run('a password containing "@", ":", "/" and "#" survives', () => {
+  // The case a URL parser gets wrong, and the common one: nobody percent-encodes a
+  // password before pasting it. Split at the first "@" and the rest of the password
+  // becomes the host; the failure is then "connection failed", about the wrong thing.
+  const u = P('mqtt://fleet:p@ss:w/rd#1@203.0.113.10:1884');
+  eq([u.username, u.password, u.host, u.port],
+     ['fleet', 'p@ss:w/rd#1', '203.0.113.10', 1884], 'split at the last @');
+  eq(u.display, 'mqtt://203.0.113.10:1884', 'display');
+});
+run('percent-encoding is decoded when it is one', () => {
+  eq(P('mqtt://fleet:p%40ss@h.example').password, 'p@ss', 'an encoded @');
+  eq(P('mqtt://a%2Fb:x@h.example').username, 'a/b', 'in the username too');
+  // A stray "%" is not an escape, and decodeURIComponent throws on it.
+  eq(P('mqtt://fleet:100%@h.example').password, '100%', 'a literal percent sign');
+});
+run('a bracketed IPv6 literal keeps its colons', () => {
+  const u = P('wss://[2001:db8::1]:8084/mqtt');
+  eq([u.host, u.port, u.path], ['[2001:db8::1]', 8084, '/mqtt'], 'with a port');
+  eq(P('ws://[::1]').host, '[::1]', 'without one');
+});
+run('a query string is dropped, because that is where a token lives', () => {
+  const u = P('wss://h.example/mqtt?token=abcdef');
+  eq(u.path, '/mqtt', 'path only');
+  truthy(!u.display.includes('abcdef'), 'the token is in the display form');
+});
+run('whitespace from a careless paste is trimmed', () => {
+  eq(P('  mqtt://h.example:1883\r\n').host, 'h.example', 'trimmed');
+});
+for (const [label, text, expect] of [
+  ['nothing at all', '', 'first'],
+  ['not a string', null, 'first'],
+  ['a web address', 'https://example.com/', 'not a broker address'],
+  ['no host', 'mqtt://:1883', 'no host name'],
+  ['a host with a space in it', 'hello world', 'no host name'],
+  ['a port past 65535', 'mqtt://h.example:99999', 'not a port number'],
+  ['a port that is not a number', 'mqtt://h.example:abc', 'not a port number'],
+  ['port zero', 'mqtt://h.example:0', 'not a port number'],
+  ['an unclosed IPv6 literal', 'wss://[2001:db8::1', 'not closed'],
+]) {
+  run(`refused: ${label}`, () => {
+    const u = P(text);
+    eq(u.ok, false, 'accepted');
+    truthy(u.error.includes(expect), `error was: ${u.error}`);
+  });
+}
+run('host classes that change a message', () => {
+  eq(F.isIpHost('203.0.113.10'), true, 'IPv4');
+  eq(F.isIpHost('[2001:db8::1]'), true, 'IPv6');
+  eq(F.isIpHost('broker.example.com'), false, 'a name');
+  eq(F.isIpHost('10.example.com'), false, 'a name that starts with digits');
+  eq(F.isLoopbackHost('localhost'), true, 'localhost');
+  eq(F.isLoopbackHost('127.0.0.1'), true, '127/8');
+  eq(F.isLoopbackHost('[::1]'), true, '::1');
+  eq(F.isLoopbackHost('203.0.113.10'), false, 'a routable address');
+});
+
+console.log('\nfilling the form in:');
+const blankForm = () => {
+  stored.clear();
+  F.loadSettings();
+};
+run('a WSS address fills every field it names', () => {
+  blankForm();
+  F.applyBrokerUrl('wss://broker.example.com:9443/ws');
+  eq([field('fleet-host').value, field('fleet-secure').value,
+      field('fleet-port').value, field('fleet-path').value],
+     ['broker.example.com', 'wss', '9443', '/ws'], 'fields');
+  eq(field('fleet-url').value, 'wss://broker.example.com:9443/ws', 'the URL box');
+  eq(field('fleet-tcp-note').hidden, true, 'no TCP warning for a WebSocket address');
+});
+run('the URL box is filled through .value, which is what an input draws', () => {
+  // It was assigned to textContent, which on an <input> draws nothing: the box was
+  // empty in every real browser while this stub, which cannot tell, said otherwise.
+  blankForm();
+  eq(field('fleet-url').value, 'wss://broker.emqx.io:8084/mqtt', 'value');
+});
+run('no port in a WebSocket address means the scheme default', () => {
+  blankForm();
+  F.applyBrokerUrl('wss://broker.example.com/mqtt');
+  eq(field('fleet-port').value, '443', 'wss');
+  F.applyBrokerUrl('ws://broker.example.com/mqtt');
+  eq(field('fleet-port').value, '80', 'ws');
+});
+run('mqtt:// on a conventional port moves to the WebSocket port beside it', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://broker.example.com:1883');
+  eq([field('fleet-secure').value, field('fleet-port').value], ['ws', '8083'], '1883');
+  truthy(field('fleet-url-note').textContent.includes('raw TCP listener'),
+      'it did not say what mqtt:// is');
+  eq(field('fleet-tcp-note').hidden, true, 'the port was moved, so no warning');
+  F.applyBrokerUrl('mqtts://broker.example.com');
+  eq([field('fleet-secure').value, field('fleet-port').value], ['wss', '8084'],
+     'mqtts with no port');
+});
+run('mqtt:// on any other port is carried over and marked as the wrong one', () => {
+  // The honest case. A forwarded or remapped port says nothing about where the
+  // WebSocket listener is, so there is nothing to move it to - only something to say.
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet:pw-123@203.0.113.10:1884');
+  eq([field('fleet-host').value, field('fleet-secure').value, field('fleet-port').value],
+     ['203.0.113.10', 'ws', '1884'], 'fields');
+  eq(field('fleet-tcp-note').hidden, false, 'the TCP warning');
+  truthy(field('fleet-tcp-note').textContent.includes('Port 1884'), 'names the port');
+  eq(F.settings().tcpPort, 1884, 'remembered');
+  // And it follows the Port field rather than sticking.
+  field('fleet-port').value = '8083';
+  F.refreshDerived();
+  eq(field('fleet-tcp-note').hidden, true, 'gone once the port is changed');
+  field('fleet-port').value = '1884';
+  F.refreshDerived();
+  eq(field('fleet-tcp-note').hidden, false, 'back if it is changed back');
+});
+run('credentials go to their fields and out of the address box', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet-reader:pw@with@signs@203.0.113.10:1884');
+  eq(field('fleet-username').value, 'fleet-reader', 'username');
+  eq(field('fleet-password').value, 'pw@with@signs', 'password');
+  eq(field('fleet-broker-url').value, 'mqtt://203.0.113.10:1884', 'the address box');
+  truthy(!field('fleet-url').value.includes('pw@with'), 'the password is in the URL');
+  truthy(!field('fleet-url-note').textContent.includes('pw@with'),
+      'the password is in the note');
+});
+run('a pasted password still never reaches storage', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet-reader:only-in-memory@203.0.113.10:1884');
+  F.saveSettings(F.settings());
+  const blob = [...stored.values()].join('|');
+  truthy(!blob.includes('only-in-memory'), `the password reached localStorage: ${blob}`);
+  // The mark that the port is a TCP one is remembered - it is not a secret, and
+  // without it a reload forgets why the connection cannot work.
+  F.loadSettings();
+  eq(field('fleet-tcp-note').hidden, false, 'the TCP warning survives a reload');
+  eq(field('fleet-password').value, '', 'the password did not');
+  eq(field('fleet-broker-url').value, '', 'nor the address box');
+});
+run('a bad address changes nothing and says why', () => {
+  blankForm();
+  field('fleet-host').value = 'keep.example.com';
+  const u = F.applyBrokerUrl('https://example.com/');
+  eq(u.ok, false, 'accepted');
+  eq(field('fleet-host').value, 'keep.example.com', 'the host was overwritten');
+  truthy(field('fleet-url-note').textContent.includes('not a broker address'),
+      field('fleet-url-note').textContent);
+});
+run('a whole pasted address is taken from the clipboard, not from the box', () => {
+  // So a password inside it is never drawn in a text field at all.
+  blankForm();
+  let prevented = false;
+  field('fleet-broker-url').fire('paste', {
+    clipboardData: {getData: () => 'mqtt://fleet:clipboard-pw@203.0.113.10:1884'},
+    preventDefault() { prevented = true; },
+  });
+  eq(prevented, true, 'the default paste went ahead');
+  eq(field('fleet-password').value, 'clipboard-pw', 'password');
+  truthy(!field('fleet-broker-url').value.includes('clipboard-pw'), 'it is in the box');
+  // A fragment is not an address, and is left to paste normally.
+  prevented = false;
+  field('fleet-broker-url').fire('paste', {
+    clipboardData: {getData: () => 'broker.example.com'},
+    preventDefault() { prevented = true; },
+  });
+  eq(prevented, false, 'a bare host name was intercepted');
+});
+run('the certificate warning is for WSS to a bare IP address only', () => {
+  blankForm();
+  F.applyBrokerUrl('wss://203.0.113.10:8084/mqtt');
+  eq(field('fleet-ip-note').hidden, false, 'wss to an address');
+  F.applyBrokerUrl('wss://broker.example.com:8084/mqtt');
+  eq(field('fleet-ip-note').hidden, true, 'wss to a name');
+  F.applyBrokerUrl('ws://203.0.113.10:8083/mqtt');
+  eq(field('fleet-ip-note').hidden, true, 'ws has no certificate to mismatch');
+});
+run('loopback is not mixed content', () => {
+  // Browsers treat it as trustworthy, so an HTTPS page may open ws:// to it.
+  blankForm();
+  F.applyBrokerUrl('ws://localhost:8083/mqtt');
+  eq(field('fleet-mixed-note').hidden, true, 'ws to localhost');
+  F.applyBrokerUrl('ws://203.0.113.10:8083/mqtt');
+  eq(field('fleet-mixed-note').hidden, false, 'ws to anything else');
+});
+run('Load EMQX demo clears the TCP mark with everything else', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://203.0.113.10:1884');
+  field('fleet-demo-preset').fire('click');
+  eq(F.settings().tcpPort, 0, 'the mark');
+  eq(field('fleet-tcp-note').hidden, true, 'the warning');
+  eq(field('fleet-host').value, 'broker.emqx.io', 'the host');
+});
+
+// ========================================================================== //
+// saying why - the browser reports every failure as the same bare event
+// ========================================================================== //
+console.log('\nwhy it failed:');
+const HTTPS_PAGE = globalThis.location;
+const HTTP_PAGE = {protocol: 'http:', hostname: '127.0.0.1'};
+const cfg = (over) => ({host: 'broker.example.com', port: 8084, tcpPort: 0,
+                        secure: true, path: '/mqtt', ...over});
+run('never opened: the generic case names the listener, not just "failed"', () => {
+  const msg = F.explainFailure('socket', cfg());
+  truthy(msg.includes('never opened') && msg.includes('WebSocket listener'), msg);
+  truthy(!msg.includes('certificate'), 'the IP caveat leaked into a named host');
+});
+run('never opened, on a port pasted from mqtt://, is named as exactly that', () => {
+  globalThis.location = HTTP_PAGE;
+  const msg = F.explainFailure('socket', cfg({secure: false, port: 1884, tcpPort: 1884}));
+  globalThis.location = HTTPS_PAGE;
+  truthy(msg.includes('port 1884') && msg.includes('raw TCP listener'), msg);
+});
+run('never opened, WSS to a bare IP, mentions the certificate', () => {
+  const msg = F.explainFailure('socket', cfg({host: '203.0.113.10'}));
+  truthy(msg.includes('certificate'), msg);
+});
+run('never opened, ws:// from an HTTPS page, is the browser blocking it', () => {
+  // Checked before the TCP-port case: nothing was sent at all, so there is nothing
+  // yet to say about the port.
+  const msg = F.explainFailure('socket', cfg({secure: false, port: 1884, tcpPort: 1884}));
+  truthy(msg.includes('blocked'), msg);
+  truthy(msg.includes('docs-preview'), 'it does not say how to get an http:// page');
+});
+run('each later stage reads differently, because it is a different event', () => {
+  const seen = new Set();
+  for (const stage of ['socket', 'handshake', 'timeout', 'lost', 'silent', 'garbled']) {
+    const msg = F.explainFailure(stage, cfg(), {lived: 60000});
+    truthy(msg.length > 20, `${stage} has no message`);
+    seen.add(msg);
+  }
+  eq(seen.size, 6, 'distinct messages');
+  truthy(F.explainFailure('handshake', cfg()).includes('protocol version'), 'handshake');
+  truthy(F.explainFailure('timeout', cfg()).includes('not an MQTT broker'), 'timeout');
+});
+run('a session that ended at once points at the client id', () => {
+  const quick = F.explainFailure('lost', cfg(), {lived: 900});
+  truthy(quick.includes('same client id'), quick);
+  truthy(quick.includes('1 s after'), quick);
+  const late = F.explainFailure('lost', cfg(), {lived: 3600000});
+  truthy(!late.includes('client id'), late);
+});
+
+// ========================================================================== //
+// the connection, against a socket that does what it is told
+// ========================================================================== //
+// Everything above tests pure functions. These drive the real connect path - the
+// buttons, the timers, the handlers - against a WebSocket whose events are fired by
+// hand, which is the only way to see what the page does in the half second between
+// "the broker refused" and "the socket closed".
+const timers = [];
+globalThis.setTimeout = (fn, ms) => {
+  const t = {fn, ms, dead: false, every: false};
+  timers.push(t);
+  return t;
+};
+globalThis.setInterval = (fn, ms) => {
+  const t = {fn, ms, dead: false, every: true};
+  timers.push(t);
+  return t;
+};
+globalThis.clearTimeout = globalThis.clearInterval = (t) => {
+  if (t && typeof t === 'object') t.dead = true;
+};
+const fire = (pick) => {
+  let n = 0;
+  for (const t of [...timers]) {
+    if (t.dead || !pick(t)) continue;
+    if (!t.every) t.dead = true;
+    t.fn();
+    n++;
+  }
+  return n;
+};
+const pending = (pick) => timers.filter((t) => !t.dead && pick(t)).length;
+
+class FakeWS {
+  constructor(url, proto) {
+    if (FakeWS.refuse) throw new Error('SecurityError');
+    this.url = url;
+    this.proto = proto;
+    this.readyState = 0;
+    this.sent = [];
+    this.closeCalls = 0;
+    FakeWS.made.push(this);
+  }
+  send(b) { this.sent.push([...b]); }
+  close() { this.closeCalls++; this.readyState = 3; }
+  // The events a browser would deliver, fired by the test.
+  open() { this.readyState = 1; this.onopen(); }
+  recv(...b) { this.onmessage({data: new Uint8Array(b).buffer}); }
+  end() { this.readyState = 3; this.onclose({code: 1006}); }
+}
+FakeWS.made = [];
+FakeWS.refuse = false;
+globalThis.WebSocket = FakeWS;
+
+const last = () => FakeWS.made[FakeWS.made.length - 1];
+const note = () => field('fleet-conn-note').textContent;
+const press = (id) => field(id).fire('click');
+const CONNACK_OK = [0x20, 0x02, 0x00, 0x00];
+const suback = (id, code) => [0x90, 0x03, id >> 8, id & 0xff, code];
+const subIds = (ws) => ws.sent.filter((b) => b[0] === 0x82)
+    .map((b) => (b[2] << 8) | b[3]);
+const sentType = (ws, type) => ws.sent.filter((b) => (b[0] >> 4) === type).length;
+const form = (over = {}) => {
+  if (F.link().wanted) F.disconnect();
+  timers.length = 0;
+  FakeWS.made.length = 0;
+  FakeWS.refuse = false;
+  globalThis.location = HTTPS_PAGE;
+  stored.clear();
+  F.loadSettings();
+  const all = {host: 'broker.example.com', secure: 'wss', port: '8084', version: '4',
+               username: '', password: '', ...over};
+  for (const [k, v] of Object.entries(all)) field('fleet-' + k).value = v;
+  F.refreshDerived();
+};
+const goLive = () => {
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  ws.recv(...CONNACK_OK);
+  const [alerts, status] = subIds(ws);
+  ws.recv(...suback(alerts, 1));
+  ws.recv(...suback(status, 1));
+  return ws;
+};
+
+console.log('\nconnection lifecycle:');
+run('Connect opens one socket, with the mqtt subprotocol, and logs in', () => {
+  form({username: 'fleet-reader', password: 'pw'});
+  press('fleet-connect');
+  eq(FakeWS.made.length, 1, 'sockets');
+  eq([last().url, last().proto], ['wss://broker.example.com:8084/mqtt', 'mqtt'], 'url');
+  eq(field('fleet-password').value, '', 'the password field was not emptied');
+  eq(F.state.connection, 'connecting', 'state');
+  last().open();
+  eq(F.state.connection, 'open', 'state after the upgrade');
+  const connect = last().sent[0];
+  eq(connect[0], 0x10, 'CONNECT');
+  eq(connect[9], 0xc2, 'clean session + username + password');
+  eq(field('fleet-connect').textContent, 'Disconnect', 'button');
+});
+run('live means the ALERT subscription was granted, and nothing less', () => {
+  form();
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  ws.recv(...CONNACK_OK);
+  const [alerts, status] = subIds(ws);
+  truthy(alerts && status && alerts !== status, 'two subscriptions, two ids');
+  ws.recv(...suback(status, 1));
+  truthy(F.state.connection !== 'subscribed', 'the status grant alone read as live');
+  ws.recv(...suback(alerts, 1));
+  eq(F.state.connection, 'subscribed', 'state');
+  eq(field('fleet-state').textContent, 'live', 'pill');
+});
+run('a refused alert topic is an error even when the status topic is granted', () => {
+  // The order that used to go wrong: the refusal first, then a grant for the other
+  // topic, which set the page to "live" with nothing to receive.
+  form({username: 'fleet-reader', password: 'pw'});
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  ws.recv(...CONNACK_OK);
+  const [alerts, status] = subIds(ws);
+  ws.recv(...suback(alerts, 0x80));
+  ws.recv(...suback(status, 1));
+  eq(F.state.connection, 'error', 'state');
+  truthy(note().includes('refused the subscription'), note());
+  truthy(note().includes('plxy/drowsyguard/demo-fleet/+/alerts'), 'names the topic');
+  eq(F.link().wanted, false, 'it will redial a subscription that stays refused');
+});
+run('a refused status topic leaves the page live, and says what is lost', () => {
+  form();
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  ws.recv(...CONNACK_OK);
+  const [alerts, status] = subIds(ws);
+  ws.recv(...suback(status, 0x80));
+  ws.recv(...suback(alerts, 1));
+  eq(F.state.connection, 'subscribed', 'state');
+  truthy(note().includes('refused the status topic'), note());
+  // And in the other order.
+  form();
+  press('fleet-connect');
+  const again = last();
+  again.open();
+  again.recv(...CONNACK_OK);
+  const [a2, s2] = subIds(again);
+  again.recv(...suback(a2, 1));
+  again.recv(...suback(s2, 0x80));
+  eq(F.state.connection, 'subscribed', 'state, alerts first');
+  truthy(note().includes('refused the status topic'), note());
+});
+run('a refused login keeps its reason after the socket closes', () => {
+  // The close event arrives a moment after the CONNACK, and it used to replace
+  // "bad username or password" with "The connection closed".
+  form({username: 'fleet-reader', password: 'wrong'});
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  ws.recv(0x20, 0x02, 0x00, 0x04);
+  eq(F.state.connection, 'error', 'state');
+  truthy(note().includes('bad username or password'), note());
+  ws.end();
+  eq(F.state.connection, 'error', 'state after the close event');
+  truthy(note().includes('bad username or password'), `the reason was erased: ${note()}`);
+  fire(() => true);
+  eq(FakeWS.made.length, 1, 'it redialled with a refused password');
+  eq(F.link().hasPassword, false, 'the refused password was kept in memory');
+  eq(field('fleet-connect').textContent, 'Connect', 'button');
+});
+run('Connect asks for a missing password instead of sending none', () => {
+  form({username: 'fleet-reader'});
+  press('fleet-connect');
+  eq(FakeWS.made.length, 0, 'it connected without one');
+  eq(field('fleet-modal').classList.contains('is-open'), true, 'the modal');
+  eq(field('fleet-auth-note').hidden, false, 'the prompt');
+  field('fleet-password').value = 'typed';
+  field('fleet-password').fire('input');
+  eq(field('fleet-auth-note').hidden, true, 'the prompt after typing');
+  press('fleet-connect');
+  eq(FakeWS.made.length, 1, 'it did not connect once there was one');
+});
+run('Save and connect goes ahead without a password, and a refusal says so', () => {
+  // For the broker that really does take a username alone - and for everyone else,
+  // the refusal names the actual cause rather than implying a wrong password.
+  form({username: 'fleet-reader'});
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 1, 'sockets');
+  last().open();
+  eq(last().sent[0][9], 0x82, 'username flag only');
+  last().recv(0x20, 0x02, 0x00, 0x05);
+  truthy(note().includes('No password was sent'), note());
+  form();
+  press('fleet-connect');
+  last().open();
+  last().recv(0x20, 0x02, 0x00, 0x05);
+  truthy(note().includes('No username was sent'), note());
+});
+run('Save and connect replaces a running connection rather than adding one', () => {
+  form();
+  const first = goLive();
+  field('fleet-host').value = 'other.example.com';
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 2, 'sockets');
+  truthy(first.closeCalls > 0, 'the old socket was left open');
+  eq(last().url, 'wss://other.example.com:8084/mqtt', 'the new address');
+});
+run('fixing the port does not cost the password, and changing the host does', () => {
+  // Paste an mqtt:// address, watch it fail on the TCP port, correct the port, press
+  // Save and connect. The field was emptied by the first attempt; without carrying
+  // the held password across, the fix is answered with "bad username or password".
+  form();
+  globalThis.location = HTTP_PAGE;
+  F.applyBrokerUrl('mqtt://fleet-reader:held-pw@203.0.113.10:1884');
+  press('fleet-modal-connect');
+  last().end();
+  eq(F.state.connection, 'retrying', 'still trying');
+  field('fleet-port').value = '8083';
+  press('fleet-modal-connect');
+  eq(last().url, 'ws://203.0.113.10:8083/mqtt', 're-aimed');
+  last().open();
+  eq(last().sent[0][9], 0xc2, 'username and password flags');
+  const text = String.fromCharCode(...last().sent[0]);
+  truthy(text.includes('held-pw'), 'the held password was not sent');
+  // The same user at a DIFFERENT host gets nothing: a password goes where it was
+  // typed for and nowhere else.
+  field('fleet-host').value = 'elsewhere.example.com';
+  press('fleet-modal-connect');
+  last().open();
+  eq(last().sent[0][9], 0x82, 'the password followed the user to another host');
+  truthy(!String.fromCharCode(...last().sent[0]).includes('held-pw'), 'it was sent');
+  // And once stopped, there is nothing left to carry.
+  form({username: 'fleet-reader', password: 'pw'});
+  goLive();
+  press('fleet-connect');
+  press('fleet-modal-connect');
+  last().open();
+  eq(last().sent[0][9], 0x82, 'a password survived Disconnect');
+});
+run('never opened, on a port pasted from mqtt://, says so and keeps saying so', () => {
+  form();
+  globalThis.location = HTTP_PAGE;
+  F.applyBrokerUrl('mqtt://203.0.113.10:1884');
+  press('fleet-connect');
+  eq(last().url, 'ws://203.0.113.10:1884/mqtt', 'url');
+  last().end();
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('raw TCP listener'), note());
+  truthy(note().includes('Retrying in 1 s'), note());
+  // The page is still trying, so the button has to be the way to make it stop.
+  eq(field('fleet-connect').textContent, 'Disconnect', 'button while retrying');
+  eq(fire((t) => t.ms === 1000), 1, 'the retry timer');
+  eq(FakeWS.made.length, 2, 'the second attempt');
+  eq(F.state.connection, 'connecting', 'state');
+  truthy(note().includes('raw TCP listener'), `the reason vanished mid-retry: ${note()}`);
+  last().end();
+  truthy(note().includes('Retrying in 2 s'), note());
+  press('fleet-connect');
+  eq(F.state.connection, 'closed', 'Disconnect stops it');
+  fire(() => true);
+  eq(FakeWS.made.length, 2, 'a retry fired after Disconnect');
+});
+run('ws:// from an HTTPS page is "blocked", not "not a valid URL"', () => {
+  // Most browsers throw from the constructor for this, and the catch around it
+  // used to report every throw as a malformed address.
+  form({secure: 'ws', port: '8083'});
+  FakeWS.refuse = true;
+  press('fleet-connect');
+  eq(F.state.connection, 'error', 'state');
+  truthy(note().includes('blocked'), note());
+  eq(F.link().wanted, false, 'it is retrying something the browser forbids');
+  // The browsers that fail it asynchronously instead get the same explanation.
+  form({secure: 'ws', port: '8083'});
+  press('fleet-connect');
+  last().end();
+  truthy(note().includes('blocked'), note());
+});
+run('opened and then closed is not the same message as never opened', () => {
+  form();
+  press('fleet-connect');
+  last().open();
+  last().end();
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('before the broker answered'), note());
+});
+run('an open socket that never answers CONNECT is dropped after ten seconds', () => {
+  form();
+  press('fleet-connect');
+  const ws = last();
+  ws.open();
+  eq(pending((t) => t.ms === 10000), 1, 'the CONNACK timer');
+  fire((t) => t.ms === 10000);
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('nothing answered the MQTT CONNECT'), note());
+  truthy(ws.closeCalls > 0, 'the socket was left open');
+  // And an answer in time disarms it.
+  form();
+  press('fleet-connect');
+  last().open();
+  last().recv(...CONNACK_OK);
+  eq(pending((t) => t.ms === 10000), 0, 'the timer survived the CONNACK');
+});
+run('a ping nobody answers ends a connection that only looks alive', () => {
+  // A connection through a NAT or a forwarded port can die without either end being
+  // told. The socket stays open and the page stays "live", receiving nothing.
+  form();
+  const ws = goLive();
+  eq(fire((t) => t.every && t.ms === 30000), 1, 'the ping timer');
+  eq(sentType(ws, F.T.PINGREQ), 1, 'PINGREQ');
+  ws.recv(0xd0, 0x00);
+  fire((t) => t.every && t.ms === 30000);
+  eq(sentType(ws, F.T.PINGREQ), 2, 'answered, so it pings again');
+  eq(F.state.connection, 'subscribed', 'still live');
+  // No answer this time.
+  fire((t) => t.every && t.ms === 30000);
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('stopped answering pings'), note());
+  truthy(ws.closeCalls > 0, 'the dead socket was left open');
+  eq(pending((t) => t.every), 0, 'the ping timer is still running');
+});
+run('any traffic counts as proof of life, not only PINGRESP', () => {
+  form();
+  const ws = goLive();
+  fire((t) => t.every && t.ms === 30000);
+  ws.recv(0x30, 0x05, 0x00, 0x01, 0x74, 0x7b, 0x7d);      // a PUBLISH
+  fire((t) => t.every && t.ms === 30000);
+  eq(F.state.connection, 'subscribed', 'a busy connection was dropped as dead');
+});
+run('a socket already let go of cannot start a second connection', () => {
+  // Disconnect, then Connect, before the first socket's close event has arrived.
+  // That late event used to see "wanted" and schedule a retry - a second connection
+  // beside the new one, same client id, each making the broker throw the other off.
+  form();
+  const first = goLive();
+  press('fleet-connect');
+  eq(F.state.connection, 'closed', 'disconnected');
+  eq(sentType(first, F.T.DISCONNECT), 1, 'DISCONNECT was sent');
+  press('fleet-connect');
+  eq(FakeWS.made.length, 2, 'the new connection');
+  first.end();
+  eq(F.state.connection, 'connecting', 'the late close changed the state');
+  fire((t) => !t.every);
+  eq(FakeWS.made.length, 2, 'the late close opened a third socket');
+});
+run('the backoff only starts over once a session has lasted', () => {
+  const realNow = Date.now;
+  let now = 1000000;
+  Date.now = () => now;
+  try {
+    form();
+    press('fleet-connect');
+    last().end();
+    truthy(note().includes('Retrying in 1 s'), note());
+    fire((t) => !t.every);
+    last().end();
+    truthy(note().includes('Retrying in 2 s'), note());
+    // Accepted, then thrown off two seconds later: what two tabs sharing a client
+    // id look like. Resetting the backoff here redialled once a second, for ever.
+    fire((t) => !t.every);
+    last().open();
+    last().recv(...CONNACK_OK);
+    now += 2000;
+    last().end();
+    truthy(note().includes('Retrying in 4 s'), `the backoff reset: ${note()}`);
+    truthy(note().includes('same client id'), note());
+    // Accepted and held for a minute: a real session, so a fresh start.
+    fire((t) => !t.every);
+    last().open();
+    last().recv(...CONNACK_OK);
+    now += 60000;
+    last().end();
+    truthy(note().includes('Retrying in 1 s'), `no fresh start: ${note()}`);
+    truthy(note().includes('was lost'), note());
+  } finally {
+    Date.now = realNow;
+  }
+});
+run('MQTT 5: "session taken over" stops instead of redialling', () => {
+  form({version: '5'});
+  const ws = goLive();
+  eq(F.state.connection, 'subscribed', 'live');
+  ws.recv(0xe0, 0x02, 0x8e, 0x00);
+  eq(F.state.connection, 'error', 'state');
+  truthy(note().includes('same client id'), note());
+  ws.end();
+  fire(() => true);
+  eq(FakeWS.made.length, 1, 'it took the session back, and so on for ever');
+});
+run('a stream that cannot be parsed ends the connection with a reason', () => {
+  form();
+  const ws = goLive();
+  ws.recv(0x30, 0x02, 0x00, 0x09);          // a string length that lies
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('could not parse'), note());
+  eq(F.state.counters.rejected > 0, true, 'counted');
+});
+run('Disconnect forgets the password', () => {
+  form({username: 'fleet-reader', password: 'pw'});
+  goLive();
+  eq(F.link().hasPassword, true, 'held while connected');
+  press('fleet-connect');
+  eq(F.link().hasPassword, false, 'held after Disconnect');
+  eq(F.state.connection, 'closed', 'state');
+});
+
+// Back to timers that run at once, for the clipboard's button label below.
+form();
+globalThis.setTimeout = (fn) => { if (typeof fn === 'function') fn(); return 0; };
+globalThis.clearTimeout = () => {};
 
 console.log('\nclipboard:');
 run('the execCommand fallback runs when there is no secure context', async () => {

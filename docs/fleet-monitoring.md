@@ -92,7 +92,30 @@ to this topic since you connected.</p>
 
     <p class="fleet-bad-box" id="fleet-mixed-note" hidden>This page is served over
     HTTPS, so a plaintext <code>ws://</code> connection will be blocked by your
-    browser before it is attempted. Use WSS.</p>
+    browser before it is attempted. Use WSS - or open the documentation from your
+    own machine over <code>http://</code>, where <code>ws://</code> is allowed.</p>
+
+    <p class="fleet-bad-box" id="fleet-tcp-note" hidden>That port came from an
+    <code>mqtt://</code> address, which is the broker's raw TCP listener. A browser
+    can only use the broker's WebSocket listener, which is a different port.</p>
+
+    <p class="fleet-warn-box" id="fleet-ip-note" hidden>WSS to a bare IP address only
+    works if the broker's certificate was issued for that address. Most are issued
+    for a name, and the browser reports the mismatch as a plain connection failure.
+    Use the broker's host name if it has one.</p>
+
+    <div class="fleet-field"><span>Broker address</span>
+      <div class="fleet-inline">
+        <input id="fleet-broker-url" aria-label="Broker address" autocomplete="off"
+               autocapitalize="off" spellcheck="false"
+               placeholder="wss://broker.example.com:8084/mqtt">
+        <button type="button" class="fleet-btn" id="fleet-broker-url-apply">Fill in</button>
+      </div>
+      <span class="fleet-hint" id="fleet-url-note">Optional. Paste a broker address
+      and the fields below are filled in from it - <code>wss://</code> or
+      <code>ws://</code>, or the <code>mqtt://</code> / <code>mqtts://</code> one the
+      device uses.</span>
+    </div>
 
     <div class="fleet-row">
       <label class="fleet-field"><span>Scheme</span>
@@ -146,9 +169,15 @@ to this topic since you connected.</p>
       <span class="fleet-hint">Must be unique on the broker. Two clients sharing one
       disconnect each other in turn.</span></label>
 
+    <p class="fleet-warn-box" id="fleet-auth-note" hidden>This connection has a
+    username and no password. The password is never stored, so it has to be typed
+    again after every disconnect or reload. Type it below - or press <b>Save and
+    connect</b> to go without one.</p>
+
     <div class="fleet-row">
       <label class="fleet-field"><span>Username</span>
-        <input id="fleet-username" autocomplete="off" spellcheck="false"></label>
+        <input id="fleet-username" autocomplete="off" autocapitalize="off"
+               spellcheck="false"></label>
       <label class="fleet-field"><span>Password</span>
         <input id="fleet-password" type="password" autocomplete="new-password">
         <span class="fleet-hint">Kept in memory for this tab only. It is never
@@ -156,15 +185,17 @@ to this topic since you connected.</p>
       </label>
     </div>
 
-    <label class="fleet-field"><span>Connection URL</span>
+    <label class="fleet-field"><span>WebSocket URL this page will open</span>
       <input id="fleet-url" readonly>
-      <span class="fleet-hint">Built from the fields above.</span></label>
+      <span class="fleet-hint">Built from the fields above. It never contains the
+      username or the password.</span></label>
     <div class="fleet-actions">
       <button type="button" class="fleet-btn" data-fleet-copy="fleet-url">Copy URL</button>
       <button type="button" class="fleet-btn" data-fleet-copy="fleet-topic">Copy topic</button>
       <button type="button" class="fleet-btn" id="fleet-demo-preset">Load EMQX demo</button>
       <span class="fleet-spacer"></span>
       <button type="button" class="fleet-btn" id="fleet-modal-close">Close</button>
+      <button type="button" class="fleet-btn is-primary" id="fleet-modal-connect">Save and connect</button>
     </div>
   </div>
 </div>
@@ -184,6 +215,52 @@ to this topic since you connected.</p>
 If the device is on its own access point with no route to the internet, it cannot
 reach a broker at all - give it station credentials in the same modal, or point both
 ends at a broker on the same network.
+
+## Connecting to your own broker
+
+The address you have is usually the one the **device** uses - `mqtt://host:1883` or
+`mqtts://host:8883`. That is the broker's raw TCP listener, and a browser cannot open
+it: a web page can only speak MQTT **over WebSocket**, which the same broker serves on
+a different listener and nearly always a different port.
+
+Paste whatever address you have into **Broker address** and the page fills in what
+carries over, and says plainly what does not:
+
+| You paste | What happens |
+| --- | --- |
+| `wss://host:8084/mqtt` or `ws://host:8083/mqtt` | host, scheme, port and path are filled in as written. No port means 443 or 80, as it would in an address bar |
+| `mqtt://host:1883` or `mqtts://host:8883` | the port moves to 8083 or 8084, the usual WebSocket listeners beside those. It is a convention, not a fact about your broker - check it |
+| `mqtt://host:` and any other port | the port is carried over and **flagged**. It is a TCP listener, and nothing in the address says where the broker's WebSocket listener is |
+| `mqtt://user:password@host:port` | the username and password go to their own fields, and the address box is rewritten without them |
+
+A password may contain `@`, `:` or `/` without being percent-encoded - the address is
+split at the last `@`, because nobody encodes a password before pasting it.
+
+### What the broker has to offer
+
+* **A WebSocket listener.** EMQX has one out of the box: 8083 for WS and 8084 for WSS,
+  at the path `/mqtt`. Mosquitto needs one added - a `listener` with
+  `protocol websockets`. If the broker sits behind a router or a port-forward, that
+  port has to be forwarded as well. Forwarding only the TCP listener is the usual
+  reason a device connects and this page does not.
+* **WSS, if you use the published page.** This site is served over HTTPS, and a browser
+  will not open a plaintext `ws://` socket from an HTTPS page. WSS in turn needs a
+  certificate the browser trusts for the name in the address, so a broker reached by a
+  bare IP address rarely works over WSS.
+* **Or plain WS, from a copy of this page served over HTTP.** `./plxy.sh docs-preview`
+  serves the documentation on `http://127.0.0.1:8001/`, where `ws://` to any host is
+  allowed. That is the practical route for a broker with no certificate.
+
+### Username and password
+
+Fill them in under **Configure MQTT** and press **Save and connect**. The password is
+held in memory only, so after a disconnect, a refusal or a reload it is gone - and
+**Connect** asks for it again rather than sending none and being told it was wrong.
+
+If the broker restricts topics per user, that user needs permission to *subscribe* to
+the alert topic and to the status topic. It needs nothing else: this page never
+publishes. A refused alert topic stops the connection and names the topic; a refused
+status topic leaves the page live and says the online/offline dots will stay grey.
 
 ## What each card shows
 
@@ -214,7 +291,9 @@ the page shows the uptime instead. This is deliberate - see the
 * **It never stores a password.** The host, port, path, topic and client id are
   remembered in your browser's local storage so you do not retype them at every
   demonstration. The password is held in a variable for the life of the tab, the field
-  is emptied when you connect, and nothing writes it anywhere.
+  is emptied when you connect, and nothing writes it anywhere. One that arrives inside
+  a pasted address is treated the same way, and the address box is rewritten without
+  it. It is also forgotten when you disconnect and when the broker refuses it.
 
 ## How it works, and why there is no MQTT library in it
 
@@ -253,11 +332,23 @@ On the default broker, anyone can publish anything to the topic you are watching
 
 ### Troubleshooting
 
-| Symptom | Cause |
+A browser reports every WebSocket failure as the same empty event - a reason would be
+a cross-origin information leak. So the page reports the one thing it can observe,
+which is **how far the attempt got**, and that is usually enough to name the cause.
+
+| The page says | Cause |
 | --- | --- |
-| "The connection failed" immediately | wrong port or path, or `ws://` from an HTTPS page. The browser deliberately does not say which - that would be a cross-origin information leak |
+| "The WebSocket never opened" | nothing answered a WebSocket handshake at that host, port and path. A wrong port is the usual one - it has to be the broker's WebSocket listener, not the 1883 or 8883 the device uses |
+| "Nothing on port *n* answered a WebSocket handshake" | the same, and the page knows why: the port came from a pasted `mqtt://` address. Put the WebSocket listener's port in the **Port** field |
+| "the browser blocked the plaintext ws:// connection" | `ws://` from an HTTPS page. Use WSS, or open the page from `./plxy.sh docs-preview` |
+| "The socket opened, then closed before the broker answered" | a WebSocket server is there and did not accept the MQTT CONNECT. Try the other protocol version |
+| "nothing answered the MQTT CONNECT within 10 s" | the port accepts WebSocket and is not an MQTT broker - typically a reverse proxy pointed at the wrong backend |
+| "Connection refused: bad username or password" | what it says. When it adds "No password was sent", the password was simply not typed again - it is never stored |
+| "The broker refused the subscription to ..." | the user may connect but may not read that topic. On a shared broker, the topic is restricted |
+| live, with "The broker refused the status topic" | alerts will arrive; the online/offline dots will not, until that user may read the status topic |
+| "The broker closed the connection *n* s after accepting it" | another client is using the same client id - a second tab of this page does it. Change the client id in one of them |
+| "The broker stopped answering pings" | the connection died without either end being told, which a NAT or a forwarded port does to an idle link. The page reconnects by itself |
 | connects, then nothing arrives | the topic does not match. Copy it from the device rather than retyping it; a `+` in the wrong level matches nothing |
-| "The broker refused the subscription" | a shared broker restricting the topic. Try your own |
 | "messages rejected" climbing | something else is publishing to that topic. On the public broker, that is somebody else's project |
 | a device stuck at "no status message seen" | its Last Will is off, or its status topic is not the one this page subscribed to |
 

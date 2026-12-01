@@ -379,6 +379,18 @@
   margin-top: 0.15rem;
 }
 
+/* An input with its button beside it: the pasted broker address and "Fill in". The
+   input takes the slack and may shrink, the button keeps its own width - on a phone
+   the other way round leaves a text box four characters wide. */
+.fleet-inline {
+  display: flex;
+  gap: 0.4rem;
+  align-items: stretch;
+}
+
+.fleet-inline input { flex: 1 1 auto; min-width: 0; }
+.fleet-inline .fleet-btn { flex: none; }
+
 .fleet-actions {
   display: flex;
   gap: 0.5rem;

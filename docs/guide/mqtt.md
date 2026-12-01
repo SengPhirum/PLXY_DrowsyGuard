@@ -64,6 +64,11 @@ be an act.
 Then copy the **fleet subscription topic** - the middle of the three, with a `+` where
 the device id goes - and paste it into the [fleet monitor](../fleet-monitoring.md).
 
+The monitor needs the same broker's **WebSocket** listener, not the address the device
+uses: a browser cannot open `mqtt://` or `mqtts://`. You can paste the device's address
+there anyway and it will fill in what carries over and say what does not - see
+[Connecting to your own broker](../fleet-monitoring.md#connecting-to-your-own-broker).
+
 !!! warning "`broker.emqx.io` is demonstration and testing only"
     It is the [official EMQX public broker][emqx], preconfigured so that a
     demonstration works in a room with no broker in it. There is no authentication and
