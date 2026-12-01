@@ -286,6 +286,8 @@ ${B}docs${Z}                                                ${DIM}no ESP-IDF, no
   docs-build           build the static site into site/
   docs-deploy          publish via GitHub Actions
   docs-clean           remove site/
+  fleet-bridge <addr>  let the fleet monitor reach a broker  ${DIM}mqtt://host:port -> ws://127.0.0.1:8765${Z}
+                       that has no WebSocket listener
 
 ${B}environment${Z}
   PLXY_PORT=COM9     force a serial port
@@ -859,6 +861,21 @@ cmd_docs_preview() {
     docs_mkdocs serve --dev-addr "127.0.0.1:$port"
 }
 
+# The fleet monitor is a web page, and a web page cannot open mqtt://. For a broker
+# with no WebSocket listener this relays ws://127.0.0.1:8765 to its TCP one - see the
+# top of scripts/mqtt_ws_bridge.py for what it will and will not do. It has no
+# dependencies, so unlike `test` it does not need the project's environment: whatever
+# Python is on PATH will do, and the environment's is used only because it is there.
+cmd_fleet_bridge() {
+    local py="$REPO/.venv/Scripts/python.exe"
+    [ -x "$py" ] || py="$REPO/.venv/bin/python"
+    [ -x "$py" ] || py="$(command -v python3 || command -v python || true)"
+    [ -n "$py" ] || die "no python found - the bridge needs Python 3.10+, and nothing else"
+    [ $# -ge 1 ] || die "usage: ./plxy.sh fleet-bridge mqtt://host:port [--port 8765]"
+    # exec, so Ctrl+C goes to the bridge and its own "stopped" line is the last word.
+    exec "$py" "$REPO/scripts/mqtt_ws_bridge.py" "$@"
+}
+
 cmd_docs_clean() {
     say "removing site/"
     rm -rf "$REPO/site"
@@ -920,6 +937,7 @@ case "${1:-help}" in
     docs-preview|docs-serve) shift; cmd_docs_preview "$@" ;;
     docs-deploy)  shift; cmd_docs_deploy "$@" ;;
     docs-clean)   shift; cmd_docs_clean "$@" ;;
+    fleet-bridge) shift; cmd_fleet_bridge "$@" ;;
     help|-h|--help) cmd_help ;;
     *) die "unknown command '$1' - try ./plxy.sh help" ;;
 esac

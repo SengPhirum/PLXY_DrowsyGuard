@@ -117,6 +117,17 @@ to this topic since you connected.</p>
       device uses.</span>
     </div>
 
+    <div class="fleet-info-box" id="fleet-bridge-note" hidden>
+      <span id="fleet-bridge-text">No WebSocket listener on that broker? A bridge on
+      this machine can stand in for one.</span>
+      <div class="fleet-inline">
+        <input id="fleet-bridge-cmd" readonly spellcheck="false"
+               aria-label="Command that starts the local bridge">
+        <button type="button" class="fleet-btn" data-fleet-copy="fleet-bridge-cmd">Copy</button>
+        <button type="button" class="fleet-btn is-primary" id="fleet-bridge-use">Use the local bridge</button>
+      </div>
+    </div>
+
     <div class="fleet-row">
       <label class="fleet-field"><span>Scheme</span>
         <select id="fleet-secure">
@@ -171,8 +182,8 @@ to this topic since you connected.</p>
 
     <p class="fleet-warn-box" id="fleet-auth-note" hidden>This connection has a
     username and no password. The password is never stored, so it has to be typed
-    again after every disconnect or reload. Type it below - or press <b>Save and
-    connect</b> to go without one.</p>
+    again after every disconnect, refusal or reload. Type it below - or press
+    <b>Save and connect</b> again to go without one.</p>
 
     <div class="fleet-row">
       <label class="fleet-field"><span>Username</span>
@@ -251,11 +262,90 @@ split at the last `@`, because nobody encodes a password before pasting it.
   serves the documentation on `http://127.0.0.1:8001/`, where `ws://` to any host is
   allowed. That is the practical route for a broker with no certificate.
 
+On Mosquitto the listener is two lines in `mosquitto.conf`, beside the one the device
+uses, and a restart:
+
+```text
+listener 9001
+protocol websockets
+```
+
+None of that possible - a broker you do not administer, or one forwarded port and no
+more? Then the page cannot reach it directly, and the next section is the way round.
+
+### A broker with no WebSocket listener { #the-local-bridge }
+
+Pointing this page at a TCP listener fails whichever scheme you choose, and the
+broker's own log says why. On Mosquitto, `wss://` to the plain MQTT port is logged as
+*"Client ... appears to be using TLS to connect to a non-TLS listener"*, and `ws://` as
+a bare *"protocol error"*. Neither is a setting to correct: that listener speaks
+neither TLS nor WebSocket.
+
+The way round is a relay on your own machine, which needs Python and nothing else:
+
+```bash
+./plxy.sh fleet-bridge mqtt://broker.example.com:1883
+```
+
+It listens on `ws://127.0.0.1:8765` and passes every byte straight through to the
+broker's TCP port and back. Leave it running, then here:
+
+1. Press **Configure MQTT** and paste the same `mqtt://` address into **Broker
+   address**. A box appears under it with the exact command to run.
+2. Press **Use the local bridge**. The form is aimed at `127.0.0.1:8765`; the topics,
+   the username and the password are left as they are.
+3. Type the username and password, and press **Save and connect**.
+
+It works from this published page and from `./plxy.sh docs-preview`. From the published
+page the browser first asks whether this site may connect to apps on your device -
+that is the page reaching the bridge - and it has to be allowed. The local preview is
+never asked, so use it if a browser will not allow it at all.
+
+What the bridge will and will not do:
+
+* it listens on **this machine only**, and relays to the **one broker** it was started
+  with. It is not a proxy a page can aim somewhere else;
+* it answers only this documentation - the published site, and pages served from your
+  own machine. Any other website open in your browser is refused before the broker is
+  contacted. `--allow-origin` adds another origin;
+* it never reads a username or a password, and logs nothing it relays. They travel
+  inside MQTT's own CONNECT packet, which passes through untouched. To be able to say
+  whether a login worked, it looks at two things only: the flag bits that say a
+  username and a password are *present*, and the broker's one-byte answer. Credentials
+  in the address given on the command line are dropped;
+* an `mqtts://` broker is reached over TLS with the certificate **verified** - give
+  `--cafile` for a private CA. There is no switch to skip verification;
+* it is for **testing and demonstration**, like this page. A supervisor's phone cannot
+  reach a relay on your laptop; for that the broker needs its own WSS listener.
+
+Its window says what happened to each login, which is the quickest way to tell a
+bridge problem from a broker one:
+
+```text
+21:18:06  #3 open    https://sengphirum.github.io -> mqtt://broker.example.com:1883
+21:18:06  #3 login   REFUSED by the broker: not authorised (code 5) - the page sent a
+                     username and NO password. Type it in Configure MQTT, then press
+                     Save and connect
+21:18:06  #3 closed  the broker closed the connection after refusing the login; 35 B
+                     to the broker, 4 B back, 0 s
+```
+
+`open` means the page reached the bridge and the bridge reached the broker. Anything
+after that is the broker's own answer, relayed.
+
+More in [Security](security.md#the-local-bridge-stays-on-your-machine).
+
 ### Username and password
 
 Fill them in under **Configure MQTT** and press **Save and connect**. The password is
-held in memory only, so after a disconnect, a refusal or a reload it is gone - and
-**Connect** asks for it again rather than sending none and being told it was wrong.
+held in memory only: the field is emptied by every attempt, and after a disconnect, a
+refusal or a reload the password is gone. So an empty field next to a username nearly
+always means it has to be typed *again* - and both **Connect** and **Save and connect**
+stop and ask for it rather than send a username alone. Press **Save and connect** a
+second time to go without one, for a broker that really does take a username only.
+
+A login the broker refuses brings this form back with the reason at the top of it,
+including whether a password was sent at all.
 
 If the broker restricts topics per user, that user needs permission to *subscribe* to
 the alert topic and to the status topic. It needs nothing else: this page never
@@ -287,7 +377,9 @@ the page shows the uptime instead. This is deliberate - see the
   to any device. A drowsiness alarm a dashboard can reconfigure - or mute - is a much
   larger safety argument than anything here needs.
 * **It stores nothing on a server.** Everything is in the tab. Closing it loses the
-  history; there is no backend to lose it from.
+  history; there is no backend to lose it from. The optional
+  [local bridge](#the-local-bridge) is a relay on your own machine, not a server of
+  this project's: it stores nothing either, and nothing passes through anywhere else.
 * **It never stores a password.** The host, port, path, topic and client id are
   remembered in your browser's local storage so you do not retype them at every
   demonstration. The password is held in a variable for the life of the tab, the field
@@ -348,6 +440,8 @@ which is **how far the attempt got**, and that is usually enough to name the cau
 | live, with "The broker refused the status topic" | alerts will arrive; the online/offline dots will not, until that user may read the status topic |
 | "The broker closed the connection *n* s after accepting it" | another client is using the same client id - a second tab of this page does it. Change the client id in one of them |
 | "The broker stopped answering pings" | the connection died without either end being told, which a NAT or a forwarded port does to an idle link. The page reconnects by itself |
+| "Nothing answered at ws://127.0.0.1:8765, on this machine" | the [local bridge](#the-local-bridge) is not running - or, from the published page, the browser was not allowed to reach it |
+| "The local bridge is running, but it could not reach the broker" | the bridge itself said so. Its window gives the reason: the address it was started with, or no route from this machine |
 | connects, then nothing arrives | the topic does not match. Copy it from the device rather than retyping it; a `+` in the wrong level matches nothing |
 | "messages rejected" climbing | something else is publishing to that topic. On the public broker, that is somebody else's project |
 | a device stuck at "no status message seen" | its Last Will is off, or its status topic is not the one this page subscribed to |

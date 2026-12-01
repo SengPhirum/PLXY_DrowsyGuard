@@ -1,5 +1,76 @@
 # Changelog
 
+## 2026-12-01 - a local bridge, for a broker with no WebSocket listener
+
+The previous entry made the fleet monitor say *why* it could not reach a broker
+offered only as `mqtt://host:port`. This one makes it reach it.
+
+A web page cannot open a TCP socket, so no setting on the page can ever connect to a
+plain MQTT listener - `ws://` and `wss://` both fail against it, and Mosquitto logs
+the second as *"appears to be using TLS to connect to a non-TLS listener"*. The fix
+on the broker is a WebSocket listener; when that is not available - one forwarded
+port, a broker somebody else runs - there is now a way round that leaves the broker
+alone:
+
+```bash
+./plxy.sh fleet-bridge mqtt://broker.example.com:1883
+```
+
+`scripts/mqtt_ws_bridge.py` listens on `ws://127.0.0.1:8765` and relays every byte to
+the broker's TCP port and back. MQTT over WebSocket is MQTT packets in binary frames,
+so nothing is translated. On the page, pasting an `mqtt://` address now shows the
+exact command and a **Use the local bridge** button that aims the form at it.
+
+What it is careful about, each pinned in `tests/test_mqtt_ws_bridge.py` (99 cases):
+
+* **loopback only**, with no option to bind anything else, and **one destination**;
+* **an exact `Origin` allow-list** - the published site and pages served from the
+  same machine. Any website can try `ws://127.0.0.1:8765`, so look-alike origins and
+  `null` get a 403 before the broker is contacted;
+* **the username and password are never read** - they ride inside the CONNECT,
+  relayed untouched; nothing relayed is logged, and credentials on the command line
+  are dropped unprinted;
+* **TLS to an `mqtts://` broker is verified**, with no switch to skip it;
+* **no dependencies** - a hand-written RFC 6455 server half, tested byte for byte, in
+  the same spirit as the page's MQTT client;
+* **the command the page shows is built from a validated address**, so nothing a
+  stranger pasted can put a shell metacharacter on a line the reader is asked to run.
+
+The page also reports the bridge's two failures by name: nothing listening on
+loopback (not running, or the browser's permission prompt refused), and the bridge's
+own close code 4502 for "I am fine, the broker is unreachable". A password already
+typed is carried across when switching to the bridge for the same broker.
+
+Measured, not assumed: in Chrome 158 the published HTTPS page is **blocked** from
+`ws://127.0.0.1` by Local Network Access checks until the site is allowed to reach
+the device's own apps, and connects once it is. The local preview is never asked.
+
+**Then it was used for real, and "worked" in a way nobody could read.** The bridge
+logged
+
+```text
+#3 closed  the broker closed the connection; 35 B to the broker, 4 B back, 0 s
+```
+
+and was reported as not working. It was a refused login - four bytes back is a
+CONNACK, and 35 bytes cannot hold a username and a 15-character password - but that
+is only legible to somebody who knows the wire format. Two things had gone wrong, and
+neither was the relay:
+
+* **The page sent a username with no password, unasked.** The password field is
+  emptied by every attempt and forgotten after any failure - here, an earlier
+  "blocked ws://" error - and **Save and connect** went ahead regardless. It now stops
+  and asks, as the toolbar's **Connect** already did; a second press goes without. A
+  login the broker refuses brings the form back with the reason at the top of it.
+* **The bridge's log could not say "refused".** It now reads two things, from fixed
+  positions, so it can: the flag bits in the CONNECT header that say a username and a
+  password are *present*, and the broker's one-byte return code. Never the values -
+  at most the first 16 bytes of the stream are looked at, and no credential byte can
+  fall inside them. The same event now logs as `login REFUSED by the broker: not
+  authorised (code 5) - the page sent a username and NO password`.
+
+`tests/fleet_page_harness.mjs` is at 157 checks.
+
 ## 2026-12-01 - the fleet monitor takes the address you have, and says why it failed
 
 Prompted by pointing the fleet monitor at a private broker with a username and a

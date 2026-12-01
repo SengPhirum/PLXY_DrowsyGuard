@@ -183,9 +183,22 @@ Run `./plxy.sh help` for the same list in the terminal.
 | `docs-preview [port]` | serve the docs with hot reload on `http://127.0.0.1:8001/` |
 | `docs-deploy` | publish to GitHub Pages |
 | `docs-clean` | remove `site/` |
+| `fleet-bridge <address>` | let the [fleet monitor](../fleet-monitoring.md) reach a broker that has no WebSocket listener, by relaying `ws://127.0.0.1:8765` to `mqtt://host:port`. Runs until <kbd>Ctrl</kbd>+<kbd>C</kbd> |
 
 None of these touch the firmware, ESP-IDF or the training environment — see
 [Documentation pipeline](../operations/documentation.md).
+
+`fleet-bridge` takes the broker as the device is given it — `mqtt://host:1883` or
+`mqtts://host:8883` — and three options:
+
+| Option | Does |
+| --- | --- |
+| `--port N` | listen on another local port (default 8765). Give the page the same number |
+| `--allow-origin ORIGIN` | let one more page use the bridge. The published documentation and pages served from this machine always may |
+| `--cafile PEM` | CA certificate for an `mqtts://` broker with a private CA |
+
+It needs Python 3.10 or later and nothing else. What it will and will not do is in
+[A broker with no WebSocket listener](../fleet-monitoring.md#the-local-bridge).
 
 ### Environment
 

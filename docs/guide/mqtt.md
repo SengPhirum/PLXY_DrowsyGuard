@@ -68,6 +68,9 @@ The monitor needs the same broker's **WebSocket** listener, not the address the 
 uses: a browser cannot open `mqtt://` or `mqtts://`. You can paste the device's address
 there anyway and it will fill in what carries over and say what does not - see
 [Connecting to your own broker](../fleet-monitoring.md#connecting-to-your-own-broker).
+If the broker has no WebSocket listener at all, `./plxy.sh fleet-bridge mqtt://host:port`
+relays one from your own machine - see
+[A broker with no WebSocket listener](../fleet-monitoring.md#the-local-bridge).
 
 !!! warning "`broker.emqx.io` is demonstration and testing only"
     It is the [official EMQX public broker][emqx], preconfigured so that a

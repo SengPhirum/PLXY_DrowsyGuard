@@ -267,6 +267,49 @@ It also **never publishes**. The page subscribes and acknowledges; it sends no
 commands to any device, which is the same decision the firmware makes in the other
 direction - see below.
 
+### The local bridge stays on your machine { #the-local-bridge-stays-on-your-machine }
+
+"Nothing is proxied" has one deliberate, optional exception, and it is not this
+project's infrastructure either. A browser cannot open `mqtt://`, so for a broker with
+no WebSocket listener there is `./plxy.sh fleet-bridge` - a relay **you** run, on the
+machine your browser is on, between `ws://127.0.0.1:8765` and the broker's TCP port.
+
+A relay to a broker, on a port any program can reach, is worth being exact about:
+
+- **loopback only.** It binds `127.0.0.1` and `::1`, and there is no option to bind
+  anything else. Nothing else on the network can reach it;
+- **one destination.** It relays to the broker named when it was started. A page
+  cannot aim it somewhere else;
+- **it only answers this documentation.** The same-origin policy does not cover
+  WebSockets, so *any* website open in the browser can try `ws://127.0.0.1:8765`.
+  The bridge checks the `Origin` the browser attaches - which a page cannot forge -
+  and answers the published site and pages served from the same machine. Everything
+  else gets a 403 before the broker is contacted. The comparison is exact: an origin
+  that merely begins or ends like an allowed one is refused, and so is `null`, which
+  is what a sandboxed frame on any site presents;
+- **it never reads the username or the password.** They travel inside MQTT's CONNECT
+  packet, which is relayed untouched, and nothing relayed is logged. So that the log
+  can say whether a login worked, exactly two things are inspected, both at fixed
+  positions: the flag bits in the CONNECT header that say a username and a password
+  are *present*, and the one-byte return code in the broker's CONNACK. At most the
+  first 16 bytes of the stream are looked at, and no byte of a credential can fall
+  inside them - twelve bytes of header and the client id's length come first.
+  Credentials in the address on the command line are dropped, unprinted;
+- **TLS is verified.** To an `mqtts://` broker the certificate and host name are
+  checked, with `--cafile` for a private CA and no switch to turn it off;
+- **the command the page shows is built from a validated address.** The page asks the
+  reader to paste `./plxy.sh fleet-bridge mqtt://host:port` into a terminal. The host
+  in that line must match a strict pattern - name characters or a bracketed IPv6
+  literal - both when it is pasted and when it is read back from local storage, so
+  no address a stranger supplied can put a shell metacharacter on that line.
+
+What it does **not** change: a plain `mqtt://` broker still receives the username and
+password unencrypted, from the bridge exactly as it would from the device. The bridge
+adds no exposure there and removes none. Use `mqtts://` where the broker offers it.
+
+All of it is held by `tests/test_mqtt_ws_bridge.py`, including the look-alike origins
+and a check that the script imports nothing outside the standard library.
+
 ### The device does not subscribe
 
 The firmware publishes and takes **no commands over MQTT**. There is no subscription,

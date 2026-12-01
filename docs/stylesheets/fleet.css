@@ -347,6 +347,10 @@
 
 .fleet-sheet h2 { margin: 0 0 0.2rem; font-size: 1rem; }
 
+/* The sentence under the title. Without this it sat flush against whatever came
+   next - a warning box when there was one, the first field's label when not. */
+.fleet-sheet > .fleet-note { margin-bottom: 0.6rem; }
+
 .fleet-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -390,6 +394,39 @@
 
 .fleet-inline input { flex: 1 1 auto; min-width: 0; }
 .fleet-inline .fleet-btn { flex: none; }
+
+/* The offer of the local bridge: a command to copy and a button to aim the form at
+   it. Neutral rather than amber or red - it is a way forward, not a warning. The
+   command is drawn as code because it is one, and its row wraps so that on a phone
+   the buttons drop under the command instead of crushing it. */
+.fleet-info-box {
+  border-radius: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.7rem;
+  line-height: 1.55;
+  margin: 0 0 0.7rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  background: var(--md-code-bg-color);
+}
+
+.fleet-info-box .fleet-inline {
+  flex-wrap: wrap;
+  margin-top: 0.45rem;
+}
+
+/* A row to itself. Sharing one with two buttons cut the command off after the
+   scheme, and a command is the one thing here that has to be readable whole. */
+.fleet-info-box input {
+  flex: 1 1 100%;
+  font: inherit;
+  font-family: var(--md-code-font-family, monospace);
+  font-size: 0.7rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+}
 
 .fleet-actions {
   display: flex;

@@ -1218,7 +1218,7 @@ class FakeWS {
   // The events a browser would deliver, fired by the test.
   open() { this.readyState = 1; this.onopen(); }
   recv(...b) { this.onmessage({data: new Uint8Array(b).buffer}); }
-  end() { this.readyState = 3; this.onclose({code: 1006}); }
+  end(code = 1006) { this.readyState = 3; this.onclose({code}); }
 }
 FakeWS.made = [];
 FakeWS.refuse = false;
@@ -1354,21 +1354,67 @@ run('Connect asks for a missing password instead of sending none', () => {
   press('fleet-connect');
   eq(FakeWS.made.length, 1, 'it did not connect once there was one');
 });
-run('Save and connect goes ahead without a password, and a refusal says so', () => {
+run('Save and connect asks once before sending a username with no password', () => {
+  // The way this was found: the field is emptied by every attempt and forgotten
+  // after every failure, the button in the modal went ahead regardless, and the only
+  // thing anyone saw was a broker log saying it had hung up on a 35-byte login.
+  form({username: 'fleet-reader'});
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 0, 'it sent a username with no password, unasked');
+  eq(field('fleet-modal').classList.contains('is-open'), true, 'the modal');
+  eq(field('fleet-auth-note').hidden, false, 'the prompt');
+  truthy(field('fleet-auth-note').textContent.includes('no password'),
+      field('fleet-auth-note').textContent);
+  // Typing one is the usual answer, and it is used.
+  field('fleet-password').value = 'typed-now';
+  field('fleet-password').fire('input');
+  eq(field('fleet-auth-note').hidden, true, 'the prompt after typing');
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 1, 'sockets');
+  last().open();
+  eq(last().sent[0][9], 0xc2, 'username and password flags');
+});
+run('pressing it again goes without one, and a refusal then says exactly that', () => {
   // For the broker that really does take a username alone - and for everyone else,
   // the refusal names the actual cause rather than implying a wrong password.
   form({username: 'fleet-reader'});
   press('fleet-modal-connect');
-  eq(FakeWS.made.length, 1, 'sockets');
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 1, 'the second press did not go ahead');
   last().open();
   eq(last().sent[0][9], 0x82, 'username flag only');
   last().recv(0x20, 0x02, 0x00, 0x05);
   truthy(note().includes('No password was sent'), note());
+  // And having been refused, it asks again rather than remembering the answer.
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, 1, 'it went without a password a second time, unasked');
+});
+run('a refused login brings the form back, with the reason in it', () => {
+  // The reason used to live only in a line of small print under the toolbar.
+  form({username: 'fleet-reader', password: 'wrong'});
+  press('fleet-connect');
+  eq(field('fleet-modal').classList.contains('is-open'), false, 'closed on connect');
+  last().open();
+  last().recv(0x20, 0x02, 0x00, 0x05);
+  eq(field('fleet-modal').classList.contains('is-open'), true, 'the modal');
+  eq(field('fleet-auth-note').hidden, false, 'the note');
+  const said = field('fleet-auth-note').textContent;
+  truthy(said.includes('not authorised') && said.includes('Check both'), said);
+  eq(field('fleet-password').value, '', 'the refused password was put back');
+  // No username at all is a different sentence.
   form();
   press('fleet-connect');
   last().open();
   last().recv(0x20, 0x02, 0x00, 0x05);
   truthy(note().includes('No username was sent'), note());
+  truthy(field('fleet-auth-note').textContent.includes('No username was sent'),
+      field('fleet-auth-note').textContent);
+  // A refusal that is not about credentials does not send anyone to that field.
+  form();
+  press('fleet-connect');
+  last().open();
+  last().recv(0x20, 0x02, 0x00, 0x02);
+  eq(field('fleet-modal').classList.contains('is-open'), false, 'opened for a client id');
 });
 run('Save and connect replaces a running connection rather than adding one', () => {
   form();
@@ -1397,16 +1443,23 @@ run('fixing the port does not cost the password, and changing the host does', ()
   const text = String.fromCharCode(...last().sent[0]);
   truthy(text.includes('held-pw'), 'the held password was not sent');
   // The same user at a DIFFERENT host gets nothing: a password goes where it was
-  // typed for and nowhere else.
+  // typed for and nowhere else. The reader is asked for one instead; pressing again
+  // goes without.
+  const before = FakeWS.made.length;
   field('fleet-host').value = 'elsewhere.example.com';
   press('fleet-modal-connect');
+  eq(FakeWS.made.length, before, 'it connected to another host without asking');
+  eq(field('fleet-auth-note').hidden, false, 'the prompt');
+  press('fleet-modal-connect');
   last().open();
+  eq(last().url, 'ws://elsewhere.example.com:8083/mqtt', 'the other host');
   eq(last().sent[0][9], 0x82, 'the password followed the user to another host');
   truthy(!String.fromCharCode(...last().sent[0]).includes('held-pw'), 'it was sent');
   // And once stopped, there is nothing left to carry.
   form({username: 'fleet-reader', password: 'pw'});
   goLive();
   press('fleet-connect');
+  press('fleet-modal-connect');
   press('fleet-modal-connect');
   last().open();
   eq(last().sent[0][9], 0x82, 'a password survived Disconnect');
@@ -1575,6 +1628,202 @@ run('Disconnect forgets the password', () => {
   press('fleet-connect');
   eq(F.link().hasPassword, false, 'held after Disconnect');
   eq(F.state.connection, 'closed', 'state');
+});
+
+// ========================================================================== //
+// the local bridge - for a broker with no WebSocket listener at all
+// ========================================================================== //
+// scripts/mqtt_ws_bridge.py relays ws://127.0.0.1:8765 to the broker's TCP port. The
+// page's part is to offer it when the pasted address was a TCP one, to show the exact
+// command, and to aim the form at it - and the command is the dangerous part, because
+// it is text this page asks somebody to paste into a terminal.
+const bridgeText = () => field('fleet-bridge-text').textContent;
+
+console.log('\nthe local bridge:');
+run('it is not offered until a TCP address has been pasted', () => {
+  blankForm();
+  eq(field('fleet-bridge-note').hidden, true, 'offered on a blank form');
+  F.applyBrokerUrl('wss://broker.example.com:8084/mqtt');
+  eq(field('fleet-bridge-note').hidden, true, 'offered for a WebSocket address');
+});
+run('pasting an mqtt:// address offers it, with the command to start it', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet-reader:pw-123@203.0.113.10:1884');
+  eq(field('fleet-bridge-note').hidden, false, 'the offer');
+  eq(field('fleet-bridge-cmd').value,
+     './plxy.sh fleet-bridge mqtt://203.0.113.10:1884', 'the command');
+  eq(field('fleet-bridge-use').hidden, false, 'the button');
+  truthy(field('fleet-url-note').textContent.includes('local bridge'),
+      'the note under the address box does not mention it');
+  truthy(!field('fleet-bridge-cmd').value.includes('pw-123')
+      && !field('fleet-bridge-cmd').value.includes('fleet-reader'),
+      'the credentials are in the command');
+});
+run('the command names the broker as the DEVICE reaches it', () => {
+  // Rebuilt from the parsed parts: default ports filled in, Paho spellings
+  // normalised, an IPv6 literal quoted so a shell does not read it as a pattern.
+  blankForm();
+  for (const [pasted, cmd] of [
+    ['mqtt://broker.example.com', './plxy.sh fleet-bridge mqtt://broker.example.com:1883'],
+    ['mqtts://broker.example.com', './plxy.sh fleet-bridge mqtts://broker.example.com:8883'],
+    ['tcp://broker.example.com:1884', './plxy.sh fleet-bridge mqtt://broker.example.com:1884'],
+    ['ssl://broker.example.com:8884', './plxy.sh fleet-bridge mqtts://broker.example.com:8884'],
+    ['mqtt://[2001:db8::1]:1884', "./plxy.sh fleet-bridge 'mqtt://[2001:db8::1]:1884'"],
+  ]) {
+    F.applyBrokerUrl(pasted);
+    eq(field('fleet-bridge-cmd').value, cmd, pasted);
+  }
+});
+run('the command can never carry anything but an address', () => {
+  // The address box takes whatever is pasted into it. The command line must not.
+  for (const bad of [
+    'mqtt://x;id:1883', 'mqtt://$(id):1883', 'mqtt://`id`:1883', "mqtt://a'b:1883",
+    'mqtt://a"b:1883', 'mqtt://a&b:1883', 'mqtt://a|b:1883', 'mqtt://a>b:1883',
+    'mqtt://a<b:1883', 'mqtt://a*b:1883', 'mqtt://a(b):1883', 'mqtt://a{b}:1883',
+    'mqtt://a!b:1883', 'mqtt://a~b:1883', 'mqtt://a=b:1883', 'mqtt://a,b:1883',
+  ]) {
+    blankForm();
+    F.applyBrokerUrl(bad);
+    eq(F.settings().bridgeTarget, '', `kept: ${bad}`);
+    eq(field('fleet-bridge-note').hidden, true, `offered: ${bad}`);
+    eq(F.bridgeTarget(bad), '', `bridgeTarget() passed: ${bad}`);
+  }
+  // And the validator on its own, for the shapes the parser would not produce.
+  for (const bad of ['', null, undefined, 42, 'mqtt://h.example', 'mqtt://h.example:',
+                     'mqtt://h.example:1883 && id', 'mqtt://h.example:1883\nid',
+                     ' mqtt://h.example:1883', 'ws://h.example:8083',
+                     'MQTT://h.example:1883', 'mqtt://h.example:188388',
+                     'mqtt://u:p@h.example:1883', 'mqtt://' + 'h'.repeat(200) + ':1883']) {
+    eq(F.bridgeTarget(bad), '', `passed: ${JSON.stringify(bad)}`);
+  }
+  eq(F.bridgeTarget('mqtts://broker-1.example_x.com:8883'),
+     'mqtts://broker-1.example_x.com:8883', 'a real one');
+});
+run('a tampered stored target is dropped, not shown as a command', () => {
+  stored.set('drowsyguard.fleet.v1', JSON.stringify({bridgeTarget: 'mqtt://x;id:1883'}));
+  F.loadSettings();
+  eq(field('fleet-bridge-note').hidden, true, 'offered');
+  eq(F.settings().bridgeTarget, '', 'kept');
+  stored.clear();
+});
+run('Use the local bridge aims the form at loopback and keeps the rest', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet-reader:pw-123@203.0.113.10:1884');
+  field('fleet-topic').value = 'plxy/drowsyguard/vans/+/alerts';
+  press('fleet-bridge-use');
+  eq([field('fleet-host').value, field('fleet-secure').value,
+      field('fleet-port').value, field('fleet-path').value],
+     ['127.0.0.1', 'ws', '8765', '/mqtt'], 'aimed at the bridge');
+  eq(field('fleet-url').value, 'ws://127.0.0.1:8765/mqtt', 'the URL box');
+  eq([field('fleet-username').value, field('fleet-password').value,
+      field('fleet-topic').value],
+     ['fleet-reader', 'pw-123', 'plxy/drowsyguard/vans/+/alerts'], 'kept');
+  eq(field('fleet-tcp-note').hidden, true, 'the TCP-port warning is still up');
+  // Loopback is the one place an HTTPS page may use ws://.
+  eq(field('fleet-mixed-note').hidden, true, 'a mixed-content warning for loopback');
+  eq(field('fleet-bridge-use').hidden, true, 'the button, once used');
+  truthy(bridgeText().includes('relays it to mqtt://203.0.113.10:1884'), bridgeText());
+  truthy(bridgeText().includes('has to be running'), bridgeText());
+  eq(field('fleet-bridge-cmd').value,
+     './plxy.sh fleet-bridge mqtt://203.0.113.10:1884', 'the command is still shown');
+});
+run('the published page warns about the browser prompt; the local one has none', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://203.0.113.10:1884');
+  press('fleet-bridge-use');
+  truthy(bridgeText().includes('allow it'), `no mention of the prompt: ${bridgeText()}`);
+  globalThis.location = HTTP_PAGE;
+  F.refreshDerived();
+  truthy(!bridgeText().includes('allow it'), `a prompt that will never come: ${bridgeText()}`);
+  globalThis.location = HTTPS_PAGE;
+});
+run('the offer survives a reload, and still without a password', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://fleet-reader:only-in-memory@203.0.113.10:1884');
+  press('fleet-bridge-use');
+  F.saveSettings(F.settings());
+  const blob = [...stored.values()].join('|');
+  truthy(!blob.includes('only-in-memory'), `the password reached localStorage: ${blob}`);
+  F.loadSettings();
+  eq(field('fleet-bridge-note').hidden, false, 'the offer');
+  eq(field('fleet-bridge-cmd').value,
+     './plxy.sh fleet-bridge mqtt://203.0.113.10:1884', 'the command');
+  eq(field('fleet-host').value, '127.0.0.1', 'still aimed at the bridge');
+  eq(field('fleet-password').value, '', 'the password');
+});
+run('Load EMQX demo withdraws it', () => {
+  blankForm();
+  F.applyBrokerUrl('mqtt://203.0.113.10:1884');
+  press('fleet-bridge-use');
+  press('fleet-demo-preset');
+  eq(field('fleet-bridge-note').hidden, true, 'the offer');
+  eq(F.settings().bridgeTarget, '', 'the target');
+});
+run('nothing on loopback is the bridge not running - or the browser saying no', () => {
+  const s = cfg({host: '127.0.0.1', port: 8765, secure: false});
+  const remote = F.explainFailure('socket', s);
+  truthy(remote.includes('not running') && remote.includes('fleet-bridge'), remote);
+  truthy(remote.includes('apps on this device'), remote);
+  // Not the mixed-content message: loopback is not blocked for being plaintext.
+  truthy(!remote.includes('blocked the plaintext'), remote);
+  globalThis.location = HTTP_PAGE;
+  const local = F.explainFailure('socket', s);
+  globalThis.location = HTTPS_PAGE;
+  truthy(local.includes('not running'), local);
+  truthy(!local.includes('apps on this device'), `a prompt the preview never shows: ${local}`);
+});
+run('a broker the bridge cannot reach is reported as exactly that', () => {
+  // The WebSocket opened - the bridge is there - and closed with the bridge's own
+  // code. Without it this reads as the broker hanging up on a bad login.
+  form();
+  F.applyBrokerUrl('mqtt://fleet-reader:pw@203.0.113.10:1884');
+  press('fleet-bridge-use');
+  press('fleet-modal-connect');
+  eq(last().url, 'ws://127.0.0.1:8765/mqtt', 'url');
+  last().open();
+  last().end(F.BRIDGE.upstreamFailed);
+  eq(F.state.connection, 'retrying', 'state');
+  truthy(note().includes('could not reach the broker'), note());
+  truthy(!note().includes('protocol version'), `blamed on the handshake: ${note()}`);
+});
+run('switching to the bridge keeps a password typed for that same broker', () => {
+  // Paste, try it directly, watch it fail on the TCP port, press Use the local
+  // bridge. The host in the form is now 127.0.0.1 - but it is the same broker.
+  form();
+  globalThis.location = HTTP_PAGE;
+  F.applyBrokerUrl('mqtt://fleet-reader:held-pw@203.0.113.10:1884');
+  press('fleet-modal-connect');
+  last().end();
+  press('fleet-bridge-use');
+  press('fleet-modal-connect');
+  eq(last().url, 'ws://127.0.0.1:8765/mqtt', 'through the bridge');
+  last().open();
+  eq(last().sent[0][9], 0xc2, 'username and password flags');
+  truthy(String.fromCharCode(...last().sent[0]).includes('held-pw'), 'not sent');
+  // A bridge started for a DIFFERENT broker does not get it.
+  form();
+  globalThis.location = HTTP_PAGE;
+  F.applyBrokerUrl('mqtt://fleet-reader:held-pw@203.0.113.10:1884');
+  press('fleet-modal-connect');
+  last().end();
+  F.applyBrokerUrl('mqtt://fleet-reader@198.51.100.7:1884');
+  press('fleet-bridge-use');
+  const before = FakeWS.made.length;
+  press('fleet-modal-connect');
+  eq(FakeWS.made.length, before, 'it went to another broker without asking');
+  press('fleet-modal-connect');
+  last().open();
+  eq(last().sent[0][9], 0x82, 'the password followed the user to another broker');
+});
+run('through the bridge the whole session works as it does direct', () => {
+  form({username: 'fleet-reader', password: 'pw'});
+  F.applyBrokerUrl('mqtt://203.0.113.10:1884');
+  press('fleet-bridge-use');
+  field('fleet-password').value = 'pw';
+  const ws = goLive();
+  eq(ws.url, 'ws://127.0.0.1:8765/mqtt', 'url');
+  eq(ws.proto, 'mqtt', 'subprotocol');
+  eq(F.state.connection, 'subscribed', 'live');
 });
 
 // Back to timers that run at once, for the clipboard's button label below.

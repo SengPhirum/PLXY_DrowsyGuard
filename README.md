@@ -26,6 +26,13 @@ Build it locally without any of the firmware toolchain:
 ./plxy.sh docs-check       # strict validation - what CI runs on a PR
 ```
 
+The documentation includes a live **fleet monitor**. A browser cannot open `mqtt://`,
+so for a broker with no WebSocket listener there is a relay that needs only Python:
+
+```bash
+./plxy.sh fleet-bridge mqtt://broker.example.com:1883   # -> ws://127.0.0.1:8765
+```
+
 ## Target
 - MCU: ESP32-S3-WROOM-1 **N16R8** (16 MB flash, 8 MB octal PSRAM)
 - Camera: **OV3660** on the board's DVP/FPC connector

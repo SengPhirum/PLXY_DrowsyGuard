@@ -428,7 +428,8 @@ likelihood:
 3. **WSS to a bare IP address.** The certificate has to be issued for that address, and
    most are issued for a name. Use the broker's host name.
 4. **The broker does not offer WebSocket at all.** A broker with only 1883 and 8883
-   open cannot be reached from a browser.
+   open cannot be reached from a browser directly. The
+   [local bridge](#the-local-bridge) is for exactly this.
 
 **"the browser blocked the plaintext ws:// connection"** — the published documentation
 is served over HTTPS, so a plaintext WebSocket is refused before it is attempted. Use
@@ -446,6 +447,87 @@ not an MQTT broker. A reverse proxy pointed at the wrong backend looks like this
 worth reading: when it ends "No password was sent", the password was not wrong, it was
 missing. The page never stores one, so it has to be typed again after a disconnect or a
 reload. **Connect** asks for it in that case rather than sending none.
+
+### The broker logs "using TLS to connect to a non-TLS listener"
+
+Mosquitto writes this pair when the fleet monitor is given `wss://` and the port of
+the broker's plain MQTT listener:
+
+```text
+Client from 192.0.2.1:57021 appears to be using TLS to connect to a non-TLS listener.
+Client 192.0.2.1 [192.0.2.1:57021] disconnected: protocol error.
+```
+
+It is not a wrong setting on the page. `wss://` is TLS *and* WebSocket, and that
+listener is neither — it is the one the device uses with `mqtt://`. Switching the page
+to `ws://` only changes the log to a bare `protocol error`, because the listener still
+is not a WebSocket one.
+
+Two ways out:
+
+1. **Give the broker a WebSocket listener.** Two lines in `mosquitto.conf` and a
+   restart — and, behind a router, a second forwarded port:
+
+    ```text
+    listener 9001
+    protocol websockets
+    ```
+
+    Then point the page at `ws://` and that port, from `./plxy.sh docs-preview`. The
+    published page needs `wss://`, which needs a certificate on that listener issued
+    for the broker's host name.
+
+2. **Leave the broker alone and use the local bridge.**
+   `./plxy.sh fleet-bridge mqtt://host:port` relays `ws://127.0.0.1:8765` to the
+   listener the broker already has. See
+   [A broker with no WebSocket listener](fleet-monitoring.md#the-local-bridge).
+
+### The local bridge { #the-local-bridge }
+
+**"Nothing answered at ws://127.0.0.1:8765, on this machine"** — the bridge is not
+running. Start it with `./plxy.sh fleet-bridge mqtt://host:port` and leave that window
+open; it runs until <kbd>Ctrl</kbd>+<kbd>C</kbd>. From the *published* page there is a
+second cause that looks identical: the browser asks whether the site may connect to
+apps on your device, and a refusal — or a prompt that was dismissed — blocks the
+connection. Allow it in the site's permissions, or open the page from
+`./plxy.sh docs-preview`, which is never asked.
+
+**"The local bridge is running, but it could not reach the broker"** — the WebSocket
+side is fine and the TCP side is not. The bridge's window has the reason on the line
+that starts `could not reach`: a mistyped address, no route from this machine, or — for
+`mqtts://` — a certificate that did not verify (`--cafile` takes a private CA).
+
+**The bridge prints `refused a page from ...`** — a page that is not this documentation
+tried to use it, and was turned away before the broker was contacted. If that page is
+yours, start the bridge with `--allow-origin https://your.site`.
+
+**`cannot listen on 127.0.0.1:8765`** — something else has that port. Start the bridge
+with `--port` and another number, and put the same number in the page's **Port** field.
+
+**The bridge prints `login REFUSED by the broker`** — the bridge worked. The page
+reached it, it reached the broker, and the broker turned the login down; the line says
+why, and whether the page sent a username and a password at all:
+
+```text
+#3 login   REFUSED by the broker: not authorised (code 5) - the page sent a username
+           and NO password. Type it in Configure MQTT, then press Save and connect
+```
+
+"NO password" is the common one and is not a wrong password. The page never stores it:
+the field is emptied by every attempt and the password is forgotten after any failure,
+so it has to be typed again. **Configure MQTT**, type it, **Save and connect**. With "a
+username and a password", one of the two is wrong or that user may not connect — the
+broker's own log will say which.
+
+**The bridge prints only `closed ... the broker closed the connection; 35 B to the
+broker, 4 B back`** — an older copy of the bridge, saying the same thing in numbers.
+Four bytes back is the broker's answer to a login, and it hung up straight after, so
+the login was refused. A login that carries a username and a password is longer than
+that: 12 bytes of header, plus each of the client id, the username and the password
+with two bytes of length in front.
+
+**`closed ... without answering the login`** — the broker hung up on the CONNECT
+without replying. Switch the page between MQTT 3.1.1 and MQTT 5.
 
 ### The fleet monitor connects, then drops
 

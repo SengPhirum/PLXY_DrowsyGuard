@@ -67,9 +67,9 @@ def test_the_harness_reached_every_section(harness_output):
                     'de-duplication:', 'device state:', 'filters:',
                     'rendering edges:', 'settings:', 'message routing:',
                     'broker address:', 'filling the form in:', 'why it failed:',
-                    'connection lifecycle:', 'clipboard:'):
+                    'connection lifecycle:', 'the local bridge:', 'clipboard:'):
         assert section in out, f'the harness never reached "{section}"'
-    assert out.count('  ok') >= 130, f'only {out.count("  ok")} checks ran:\n{out}'
+    assert out.count('  ok') >= 145, f'only {out.count("  ok")} checks ran:\n{out}'
 
 
 def test_the_page_and_the_script_agree_on_every_element():
@@ -187,6 +187,32 @@ def test_a_pasted_address_cannot_leave_its_password_on_the_page():
     # And the page says so next to the field, where somebody about to paste will look.
     page = PAGE.read_text(encoding='utf-8')
     assert 'It never contains the' in page
+
+
+def test_the_bridge_command_is_built_from_a_checked_address_only():
+    """The page shows a command and asks the reader to paste it into a terminal. The
+    only variable part of that line is the broker address, and a string somebody
+    pasted into an address box is not something to put on a command line. So it goes
+    through one validator - on a fresh paste and again when it comes back out of
+    local storage - and the command is assembled in exactly one place."""
+    js = SCRIPT.read_text(encoding='utf-8')
+    pattern = re.search(r'const BRIDGE_TARGET = (/.*?/);', js)
+    assert pattern, 'the bridge-target pattern has been renamed or removed'
+    # Anchored at both ends, and no character class wide enough to hold a shell
+    # metacharacter: letters, digits, dot, underscore, hyphen - or a bracketed
+    # IPv6 literal - and then a port.
+    assert pattern.group(1) == (
+        r'/^mqtts?:\/\/([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):\d{1,5}$/'), pattern.group(1)
+
+    assert js.count("'./plxy.sh fleet-bridge '") == 1, (
+        'the command is assembled in more than one place')
+    # Every route into the stored target goes through the validator.
+    assert "bridgeTarget: bridgeTarget($('fleet-broker-url').dataset.device)" in js
+    assert 'const device = bridgeTarget(s.bridgeTarget);' in js
+    assert re.search(r"const device = bridgeTarget\(`\$\{u\.secure \? 'mqtts' : 'mqtt'\}", js)
+    writes = re.findall(r"dataset\.device = (\w+);", js)
+    assert writes and set(writes) == {'device'}, (
+        f'dataset.device is assigned something unchecked: {writes}')
 
 
 def test_the_public_broker_is_labelled_wherever_it_appears():
