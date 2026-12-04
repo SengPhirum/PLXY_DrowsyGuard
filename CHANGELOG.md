@@ -69,7 +69,35 @@ neither was the relay:
   fall inside them. The same event now logs as `login REFUSED by the broker: not
   authorised (code 5) - the page sent a username and NO password`.
 
-`tests/fleet_page_harness.mjs` is at 157 checks.
+**And then, with the password in, it was "not stable".** The bridge now logged
+
+```text
+#20 login   accepted by the broker
+#20 closed  the broker closed the connection; 136 B to the broker, 203 B back, 7 s
+```
+
+every few seconds, with identical byte counts, and a **Test publish** from the device
+never appeared on the page. Still not the relay. A broker keeps one connection per
+client and closes the old one, without a word, when a new one claims to be the same
+client - and this broker was taking the page and the *device* for one client. So each
+of them threw the other off in turn: the page could not stay connected, and the
+device was only ever connected while the page was not, which is where its alerts
+went. Worse, every retry by the page was knocking a drowsiness alarm off its broker.
+
+* **The page now stops after three accepted-then-closed sessions in a row**, instead
+  of retrying for ever, and says why: either something shares its Client ID (a
+  device's id typed into that field, which names the page and not the device to
+  watch), or the broker uses the *username* as the client id (Mosquitto:
+  `use_username_as_clientid`) and the device logs in as the same user. If a device
+  dropped by its Last Will as the page connected, it is named as the likely other
+  client. One session that lasts, or a deliberate Connect, starts the count again.
+* **The bridge's log says it too**: `closed an ACCEPTED session after 7 s`, with both
+  causes, in place of the bare "the broker closed the connection".
+* The docs recommend a separate, read-only broker user for the page, with the
+  Mosquitto commands, and the Client ID field says what it is.
+
+`tests/fleet_page_harness.mjs` is at 161 checks and `tests/test_mqtt_ws_bridge.py`
+at 101.
 
 ## 2026-12-01 - the fleet monitor takes the address you have, and says why it failed
 

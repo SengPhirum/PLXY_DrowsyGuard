@@ -531,10 +531,52 @@ without replying. Switch the page between MQTT 3.1.1 and MQTT 5.
 
 ### The fleet monitor connects, then drops
 
-**"The broker closed the connection *n* s after accepting it"** — another client is
-using the same client id, and the broker is throwing each off in turn. A second tab of
-the fleet monitor does it, because the client id is remembered per browser. Change it
-in one of them. The retry delay keeps growing while this happens, on purpose.
+**"The broker accepted this connection and closed it *n* s later"**, then
+**"Stopped after 3 tries"** — the login works and the connection will not stay up. In
+the bridge's window the same thing reads `login accepted by the broker` followed by
+`closed an ACCEPTED session after 7 s`, over and over.
+
+A broker keeps **one connection per client**. When a second connection arrives claiming
+to be the same client, it closes the first without saying why, and the client that was
+thrown off reconnects and returns the favour. So the broker is seeing this page and
+something else as the same client — and when the something else is a device, **the page
+is knocking the device off the broker** every time it reconnects. That is also why the
+device's alerts and its **Test publish** never show up here: the device is only
+connected while the page is not. The page stops after three in a row for that reason.
+
+Two ways it happens, and the broker's own log tells them apart. Mosquitto writes
+`Client NAME already connected, closing old connection.` each time:
+
+1. **`NAME` is a client id** — the page and the other client were given the same one.
+   The usual way is typing a device's id into the page's **Client ID** field. That
+   field names *the page*, not the device to watch; the device to watch is chosen by
+   the **topic**. Put back a client id of the page's own — clear the field and reload,
+   and it generates one. A second tab of the fleet monitor in the same browser shares
+   its client id too, so close one.
+
+2. **`NAME` is the username** — the broker is configured to use the username as the
+   client id (Mosquitto: `use_username_as_clientid true`), so *every* client that logs
+   in as that user is the same client, whatever client id it sends. The device and the
+   page cannot share a login on such a broker. Create a second user for the page — it
+   needs only to *read* the alert and status topics:
+
+    ```bash
+    mosquitto_passwd /etc/mosquitto/passwd fleetmonitor
+    ```
+
+    and, if the broker has an ACL file, give it read access and nothing else:
+
+    ```text
+    user fleetmonitor
+    topic read plxy/drowsyguard/#
+    ```
+
+    Reload Mosquitto, then log the page in as that user. Turning
+    `use_username_as_clientid` off works as well, but separate users are the better
+    arrangement regardless: a dashboard should not hold credentials that can publish.
+
+With MQTT 5 selected on the page the broker says "session taken over" outright, and the
+page stops at once instead of after three tries.
 
 **"The broker stopped answering pings"** — the connection died without either end
 being told, which a NAT or a forwarded port does to an idle link. The page notices

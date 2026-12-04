@@ -349,6 +349,21 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 }
 .note b { color: var(--alarm); font-weight: 600; }
 
+/* fleet slides: four property cards under the path diagram, and the payload */
+.cues.four { grid-template-columns: repeat(4, 1fr); margin-top: 1.3cqw; }
+.payload-h {
+  font-family: var(--mono); font-size: 0.92cqw; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--signal); margin: 0 0 0.6cqw;
+}
+.payload {
+  margin: 0; font-family: var(--mono); font-size: 0.9cqw; line-height: 1.55;
+  color: var(--ink-2); background: var(--slide-2);
+  border: 1px solid var(--rule); border-radius: 3px;
+  padding: 0.85cqw 1.1cqw; white-space: pre; overflow: hidden;
+}
+.payload b { color: var(--alarm); font-weight: 600; }
+.payload i { color: var(--signal); font-style: normal; }
+
 /* ---------- navigation ---------- */
 
 .nav {
@@ -400,6 +415,8 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
   <a href="#s6" data-dot="s6">06</a>
   <a href="#s7" data-dot="s7">07</a>
   <a href="#s8" data-dot="s8">08</a>
+  <a href="#s9" data-dot="s9">09</a>
+  <a href="#s10" data-dot="s10">10</a>
 </nav>
 <div class="hint">&larr; &rarr; to advance &nbsp;·&nbsp; Ctrl+P for PDF</div>
 
@@ -409,7 +426,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 <section class="frame" id="s1">
   <article class="slide cover">
     <div class="body">
-      <div class="cover-mark"><b>Small IoT Research Project</b><i></i><span>MITE Cohort 19 &nbsp;·&nbsp; RUPP</span></div>
+      <div class="cover-mark"><b>Small IoT Research Project</b><i></i><span>MITE Cohort 19 &nbsp;·&nbsp; RUPP &nbsp;·&nbsp; December 2026</span></div>
       <div class="cover-mid">
         <div>
           <h1>Drowsy<em>Guard</em></h1>
@@ -428,7 +445,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
         <div><dt>Project leader</dt><dd><b>Seng Phirum</b></dd></div>
         <div><dt>Members</dt><dd>Seang Chanviwath · Suon Mesa · Theng Rathrongroeung · Lov Kimheng</dd></div>
         <div><dt>Lecturer</dt><dd>Dr. Chey Chan Oeurn<br>IoT: Technology and Application</dd></div>
-        <div><dt>Status</dt><dd>Prototype running on hardware<br>Detection accuracy in progress</dd></div>
+        <div><dt>Status</dt><dd>Prototype running on hardware<br>Fleet alerts over MQTT working<br>Detection accuracy in progress</dd></div>
       </dl>
     </div>
   </article>
@@ -438,7 +455,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 <section class="frame" id="s2">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">02<span>/08</span></div>
+      <div class="rail-num">02<span>/10</span></div>
       <div class="rail-sect">The problem</div>
       <div class="rail-tick"></div>
     </div>
@@ -544,7 +561,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 <section class="frame" id="s3">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">03<span>/08</span></div>
+      <div class="rail-num">03<span>/10</span></div>
       <div class="rail-sect">Concept &mdash; cues</div>
       <div class="rail-tick"></div>
     </div>
@@ -651,7 +668,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 <section class="frame" id="s4">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">04<span>/08</span></div>
+      <div class="rail-num">04<span>/10</span></div>
       <div class="rail-sect">Concept &mdash; decision</div>
       <div class="rail-tick"></div>
     </div>
@@ -758,7 +775,7 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
 <section class="frame" id="s5">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">05<span>/08</span></div>
+      <div class="rail-num">05<span>/10</span></div>
       <div class="rail-sect">Process flow</div>
       <div class="rail-tick"></div>
     </div>
@@ -856,11 +873,303 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
   </article>
 </section>
 
-<!-- ========== 06 EQUIPMENT ========== -->
+<!-- ========== 06 FLEET: DEVICE -> BROKER -> MONITOR ========== -->
+<!-- Sourced from docs/guide/mqtt.md and docs/fleet-monitoring.md. Change the
+     numbers there first, then here. -->
 <section class="frame" id="s6">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">06<span>/08</span></div>
+      <div class="rail-num">06<span>/10</span></div>
+      <div class="rail-sect">Fleet &mdash; MQTT path</div>
+      <div class="rail-tick"></div>
+    </div>
+    <div class="body">
+      <p class="eyebrow">Fleet monitoring &mdash; the one path that leaves the vehicle</p>
+      <h2>Speaker first. <em>Fleet second.</em></h2>
+      <div class="hr"></div>
+
+      <figure style="flex:1; justify-content:center;">
+        <svg viewBox="0 0 1080 300" role="img" aria-label="The MQTT path. On the ESP32-S3, the capture loop pushes each confirmed alert into a 16-deep outbox without waiting, and a publisher task on core 1 sends it to an MQTT broker at QoS 1 over TLS or TCP. The broker keeps a retained online or offline status for each device and publishes its Last Will. The fleet monitor in a browser subscribes to the whole fleet over secure WebSocket and never publishes back. For a broker that offers only a TCP port, a local bridge relays WebSocket to TCP.">
+          <defs>
+            <marker id="m6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="var(--signal)"/>
+            </marker>
+            <marker id="m6g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- in the vehicle -->
+          <rect x="16" y="56" width="444" height="150" fill="var(--signal)" fill-opacity="0.05" stroke="var(--signal)" stroke-opacity="0.35" stroke-width="1.5"/>
+          <text x="30" y="80" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600" letter-spacing="2" fill="var(--signal)">IN THE VEHICLE &mdash; ESP32&#8209;S3</text>
+
+          <g font-family="IBM Plex Sans Condensed, sans-serif">
+            <rect x="32" y="110" width="124" height="70" rx="2" fill="var(--slide)" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5"/>
+            <text x="94" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">Capture loop</text>
+            <text x="94" y="160" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">core 0 · 23 ms</text>
+
+            <rect x="184" y="110" width="124" height="70" rx="2" fill="var(--slide)" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5"/>
+            <text x="246" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">Outbox</text>
+            <text x="246" y="160" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">16 &times; 96 B</text>
+
+            <rect x="336" y="110" width="116" height="70" rx="2" fill="var(--slide)" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5"/>
+            <text x="394" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">Publisher</text>
+            <text x="394" y="160" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">core 1 · retry</text>
+
+            <rect x="560" y="110" width="160" height="70" rx="2" fill="var(--slide)" stroke="currentColor" stroke-opacity="0.6" stroke-width="2"/>
+            <text x="640" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="currentColor">MQTT broker</text>
+            <text x="640" y="160" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">EMQX · Mosquitto</text>
+
+            <rect x="850" y="110" width="214" height="70" rx="2" fill="var(--signal)" fill-opacity="0.1" stroke="var(--signal)" stroke-width="2"/>
+            <text x="957" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="var(--signal)">Fleet monitor</text>
+            <text x="957" y="160" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">browser · no server</text>
+
+            <rect x="820" y="216" width="244" height="50" rx="2" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="5 4"/>
+            <text x="942" y="238" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">Local bridge</text>
+            <text x="942" y="255" text-anchor="middle" font-size="10.5" font-family="IBM Plex Mono, monospace" fill="currentColor" opacity="0.6">ws://127.0.0.1:8765 &#8594; TCP port</text>
+          </g>
+
+          <!-- on-device hops -->
+          <g stroke="var(--signal)" stroke-width="2" marker-end="url(#m6)">
+            <line x1="158" y1="145" x2="180" y2="145"/>
+            <line x1="310" y1="145" x2="332" y2="145"/>
+          </g>
+          <g font-family="IBM Plex Mono, monospace" font-size="10" fill="var(--signal)" text-anchor="middle">
+            <text x="170" y="104">push</text>
+            <text x="322" y="104">drain</text>
+          </g>
+
+          <!-- device -> broker -->
+          <line x1="454" y1="145" x2="556" y2="145" stroke="var(--signal)" stroke-width="2" marker-end="url(#m6)"/>
+          <g font-family="IBM Plex Mono, monospace" font-size="10" text-anchor="middle">
+            <text x="510" y="122" font-weight="600" fill="var(--signal)">PUBLISH</text>
+            <text x="510" y="135" font-weight="600" fill="var(--signal)">QoS 1</text>
+            <text x="510" y="162" fill="currentColor" opacity="0.6">mqtts:// 8883</text>
+            <text x="510" y="175" fill="currentColor" opacity="0.6">mqtt:// 1883</text>
+          </g>
+
+          <!-- broker -> monitor: one way -->
+          <line x1="722" y1="145" x2="846" y2="145" stroke="var(--signal)" stroke-width="2" marker-end="url(#m6)"/>
+          <g font-family="IBM Plex Mono, monospace" font-size="10" text-anchor="middle">
+            <text x="785" y="122" font-weight="600" fill="var(--signal)">SUBSCRIBE</text>
+            <text x="785" y="135" font-weight="600" fill="var(--signal)">&#8230;/+/alerts</text>
+            <text x="785" y="162" fill="currentColor" opacity="0.6">wss:// 8084</text>
+            <text x="785" y="175" fill="currentColor" opacity="0.6">/mqtt</text>
+          </g>
+          <g font-family="IBM Plex Mono, monospace" font-size="10" fill="currentColor" opacity="0.6" text-anchor="middle">
+            <text x="640" y="98">retained status · Last Will</text>
+            <text x="957" y="98">one way &mdash; it never publishes</text>
+          </g>
+
+          <!-- the way round a TCP-only broker -->
+          <path d="M640 182 V241 H816" fill="none" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#m6g)"/>
+          <line x1="1000" y1="214" x2="1000" y2="184" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#m6g)"/>
+          <text x="652" y="234" font-family="IBM Plex Mono, monospace" font-size="10" fill="currentColor" opacity="0.6">only a TCP port?</text>
+
+          <!-- the local outputs come first -->
+          <g font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor" opacity="0.6">
+            <text x="16" y="228">Speaker, SD card and local page fire first.</text>
+            <text x="16" y="244">MQTT is the 4th output &mdash; the only one that leaves.</text>
+          </g>
+
+          <!-- topic tree -->
+          <line x1="16" y1="276" x2="1064" y2="276" stroke="currentColor" stroke-opacity="0.2"/>
+          <text x="16" y="295" font-family="IBM Plex Mono, monospace" font-size="11" fill="currentColor"><tspan fill="var(--signal)" font-weight="600">TOPICS</tspan><tspan opacity="0.7">  plxy/drowsyguard/{fleet}/{device}/alerts  ·  &#8230;/status, retained  ·  the monitor subscribes to plxy/drowsyguard/{fleet}/+/alerts</tspan></text>
+        </svg>
+      </figure>
+
+      <div class="cues four">
+        <div class="cue">
+          <div class="cue-top"><span class="cue-name">Never blocks</span><span class="cue-per">0 ticks</span></div>
+          <p>The capture loop copies one 96-byte event and returns. TLS, DNS and retries all run on core&nbsp;1, away from inference.</p>
+          <span class="w">mqtt_publish_alert()</span>
+        </div>
+        <div class="cue">
+          <div class="cue-top"><span class="cue-name">Offline-safe</span><span class="cue-per">16 deep</span></div>
+          <p>Offline, alerts queue. Past 16 the oldest is dropped and counted. Reconnect backs off 1&nbsp;s &#8594; 60&nbsp;s, then flushes.</p>
+          <span class="w">newest evidence kept</span>
+        </div>
+        <div class="cue">
+          <div class="cue-top"><span class="cue-name">Silent &#8800; fine</span><span class="cue-per">Last Will</span></div>
+          <p>When a device vanishes, the broker itself marks it offline &mdash; so &ldquo;no alerts&rdquo; cannot hide &ldquo;device in a tunnel&rdquo;.</p>
+          <span class="w">retained status topic</span>
+        </div>
+        <div class="cue">
+          <div class="cue-top"><span class="cue-name">No duplicates</span><span class="cue-per">24 / 500</span></div>
+          <p>QoS 1 may deliver twice. Each event_id is device&nbsp;· boot&nbsp;· sequence; the device remembers 24, the monitor 500.</p>
+          <span class="w">QoS 1, de-duplicated</span>
+        </div>
+      </div>
+    </div>
+  </article>
+</section>
+
+<!-- ========== 07 FLEET: WHAT THE SUPERVISOR SEES ========== -->
+<!-- Measured results come from PROJECT_STATE.md gap 13 and the 2026-09-05 and
+     2026-12-01 CHANGELOG entries. Values in the drawn monitor are illustrative. -->
+<section class="frame" id="s7">
+  <article class="slide">
+    <div class="rail">
+      <div class="rail-num">07<span>/10</span></div>
+      <div class="rail-sect">Fleet &mdash; monitor</div>
+      <div class="rail-tick"></div>
+    </div>
+    <div class="body">
+      <p class="eyebrow">Fleet monitoring &mdash; what the supervisor sees</p>
+      <h2>The supervisor needs <em>only a browser</em></h2>
+      <div class="hr"></div>
+      <div class="cols c-46-54">
+        <figure>
+          <div class="photo">
+            <img src="images/fleet-monitor.png" alt="The fleet monitor page, live: connection state, counters, one card per device with its risk and last alert, and the event timeline.">
+            <svg viewBox="0 0 480 340" role="img" aria-label="A drawing of the fleet monitor page: a live connection subscribed to the fleet topic; counters for devices, active alerts, alerts received and duplicates dropped; three device cards sorted worst first - Driver A at risk 0.71 after a critical microsleep, Van 3 at 0.58 after a drowsy alert, and Driver C offline by Last Will; and an event timeline of the latest alerts.">
+              <!-- window chrome -->
+              <rect x="0" y="0" width="480" height="26" fill="currentColor" fill-opacity="0.06"/>
+              <g fill="currentColor" fill-opacity="0.25">
+                <circle cx="14" cy="13" r="4"/><circle cx="27" cy="13" r="4"/><circle cx="40" cy="13" r="4"/>
+              </g>
+              <text x="58" y="17" font-family="IBM Plex Mono, monospace" font-size="10" fill="currentColor" opacity="0.55">docs · Fleet monitor</text>
+              <rect x="410" y="6" width="60" height="15" rx="2" fill="var(--ok)" fill-opacity="0.16"/>
+              <circle cx="420" cy="13.5" r="3.5" fill="var(--ok)"/>
+              <text x="428" y="17.5" font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="600" fill="var(--ok)">live</text>
+              <text x="12" y="44" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="currentColor" opacity="0.6">plxy/drowsyguard/demo-fleet/+/alerts</text>
+
+              <!-- counters -->
+              <g font-family="IBM Plex Sans Condensed, sans-serif">
+                <rect x="12"  y="54" width="108" height="38" rx="2" fill="none" stroke="currentColor" stroke-opacity="0.2"/>
+                <rect x="128" y="54" width="108" height="38" rx="2" fill="none" stroke="currentColor" stroke-opacity="0.2"/>
+                <rect x="244" y="54" width="108" height="38" rx="2" fill="none" stroke="currentColor" stroke-opacity="0.2"/>
+                <rect x="360" y="54" width="108" height="38" rx="2" fill="none" stroke="currentColor" stroke-opacity="0.2"/>
+                <text x="22"  y="75" font-size="17" font-weight="700" fill="currentColor">3</text>
+                <text x="138" y="75" font-size="17" font-weight="700" fill="var(--alarm)">2</text>
+                <text x="254" y="75" font-size="17" font-weight="700" fill="currentColor">14</text>
+                <text x="370" y="75" font-size="17" font-weight="700" fill="currentColor">2</text>
+              </g>
+              <g font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.6">
+                <text x="22"  y="86">devices</text>
+                <text x="138" y="86">active alerts</text>
+                <text x="254" y="86">alerts received</text>
+                <text x="370" y="86">duplicates dropped</text>
+              </g>
+
+              <!-- card 1: worst first -->
+              <rect x="12" y="102" width="456" height="52" rx="3" fill="var(--slide-2)" stroke="currentColor" stroke-opacity="0.2"/>
+              <circle cx="26" cy="120" r="4.5" fill="var(--ok)"/>
+              <text x="37" y="124" font-family="IBM Plex Sans Condensed, sans-serif" font-size="13.5" font-weight="700" fill="currentColor">Driver A</text>
+              <text x="37" y="140" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">drowsyguard-c5e019 · demo-fleet</text>
+              <text x="212" y="128" font-family="IBM Plex Sans Condensed, sans-serif" font-size="22" font-weight="700" fill="var(--alarm)">0.71</text>
+              <text x="254" y="128" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">risk</text>
+              <rect x="212" y="136" width="92" height="4" fill="currentColor" fill-opacity="0.1"/>
+              <rect x="212" y="136" width="65" height="4" fill="var(--alarm)"/>
+              <text x="320" y="122" font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="600" fill="var(--alarm)">microsleep (critical)</text>
+              <g font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.7">
+                <text x="320" y="135">seen 4s ago · PERCLOS 42%</text>
+                <text x="320" y="147">alerts 3 / 12 · up 01:02:03</text>
+              </g>
+
+              <!-- card 2 -->
+              <rect x="12" y="160" width="456" height="52" rx="3" fill="var(--slide-2)" stroke="currentColor" stroke-opacity="0.2"/>
+              <circle cx="26" cy="178" r="4.5" fill="var(--ok)"/>
+              <text x="37" y="182" font-family="IBM Plex Sans Condensed, sans-serif" font-size="13.5" font-weight="700" fill="currentColor">Van 3</text>
+              <text x="37" y="198" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">drowsyguard-a41b77 · demo-fleet</text>
+              <text x="212" y="186" font-family="IBM Plex Sans Condensed, sans-serif" font-size="22" font-weight="700" fill="var(--open)">0.58</text>
+              <text x="254" y="186" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">risk</text>
+              <rect x="212" y="194" width="92" height="4" fill="currentColor" fill-opacity="0.1"/>
+              <rect x="212" y="194" width="53" height="4" fill="var(--open)"/>
+              <text x="320" y="180" font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="600" fill="var(--open)">drowsy (high)</text>
+              <g font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.7">
+                <text x="320" y="193">seen 38s ago · PERCLOS 27%</text>
+                <text x="320" y="205">alerts 2 / 5 · up 00:47:12</text>
+              </g>
+
+              <!-- card 3: offline, from the broker's Last Will -->
+              <g opacity="0.62">
+                <rect x="12" y="218" width="456" height="52" rx="3" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-dasharray="4 3"/>
+                <circle cx="26" cy="236" r="4.5" fill="var(--alarm)"/>
+                <text x="37" y="240" font-family="IBM Plex Sans Condensed, sans-serif" font-size="13.5" font-weight="700" fill="currentColor">Driver C</text>
+                <text x="37" y="256" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">drowsyguard-7e2d90 · demo-fleet</text>
+                <text x="212" y="244" font-family="IBM Plex Sans Condensed, sans-serif" font-size="22" font-weight="700" fill="var(--ok)">0.00</text>
+                <text x="254" y="244" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.55">risk</text>
+                <rect x="212" y="252" width="92" height="4" fill="currentColor" fill-opacity="0.1"/>
+                <text x="320" y="238" font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="600" fill="var(--alarm)">offline (last-will)</text>
+                <g font-family="IBM Plex Mono, monospace" font-size="8.5" fill="currentColor" opacity="0.7">
+                  <text x="320" y="251">seen 9m ago · PERCLOS &#8212;</text>
+                  <text x="320" y="263">alerts 0 / 0 · up &#8212;</text>
+                </g>
+              </g>
+
+              <!-- event timeline -->
+              <text x="12" y="290" font-family="IBM Plex Mono, monospace" font-size="9" letter-spacing="1.5" fill="currentColor" opacity="0.55">EVENT TIMELINE</text>
+              <line x1="12" y1="295" x2="468" y2="295" stroke="currentColor" stroke-opacity="0.15"/>
+              <g font-family="IBM Plex Mono, monospace" font-size="9.5">
+                <text x="12" y="308" fill="currentColor" opacity="0.6">18:42:07</text>
+                <rect x="66" y="299" width="72" height="12" rx="2" fill="var(--alarm)" fill-opacity="0.15"/>
+                <text x="102" y="308" text-anchor="middle" font-size="8.5" fill="var(--alarm)">microsleep</text>
+                <text x="148" y="308" fill="currentColor" font-weight="600">Driver A</text>
+                <text x="214" y="308" fill="currentColor" opacity="0.8">risk 0.71</text>
+                <text x="290" y="308" font-size="9" fill="currentColor" opacity="0.55">uptime 01:02:03</text>
+
+                <text x="12" y="322" fill="currentColor" opacity="0.6">18:41:33</text>
+                <rect x="66" y="313" width="72" height="12" rx="2" fill="var(--open)" fill-opacity="0.15"/>
+                <text x="102" y="322" text-anchor="middle" font-size="8.5" fill="var(--open)">drowsy</text>
+                <text x="148" y="322" fill="currentColor" font-weight="600">Van 3</text>
+                <text x="214" y="322" fill="currentColor" opacity="0.8">risk 0.58</text>
+                <text x="290" y="322" font-size="9" fill="currentColor" opacity="0.55">uptime 00:47:12</text>
+
+                <text x="12" y="336" fill="currentColor" opacity="0.6">18:40:52</text>
+                <rect x="66" y="327" width="72" height="12" rx="2" fill="var(--signal)" fill-opacity="0.15"/>
+                <text x="102" y="336" text-anchor="middle" font-size="8.5" fill="var(--signal)">yawning</text>
+                <text x="148" y="336" fill="currentColor" font-weight="600">Driver A</text>
+                <text x="214" y="336" fill="currentColor" opacity="0.8">risk 0.41</text>
+                <text x="290" y="336" font-size="9" fill="currentColor" opacity="0.55">uptime 01:00:48</text>
+              </g>
+            </svg>
+          </div>
+          <figcaption>A drawing of the live page in <b>docs/fleet-monitoring.md</b>, with illustrative values. Cards sort worst first. Everything from the broker is treated as hostile &mdash; capped, clamped, rendered only as text &mdash; and the MQTT client is hand-written, with no third-party script.</figcaption>
+        </figure>
+
+        <div style="display:flex; flex-direction:column; min-width:0;">
+          <p class="payload-h">One alert, as published &mdash; no image ever leaves</p>
+          <pre class="payload">{"schema":"drowsyguard.alert.v1",
+ "event_id":"drowsyguard-c5e019-9f1c2ab3-000042",
+ "device_id":"drowsyguard-c5e019", "fleet_id":"demo-fleet",
+ "remark":<i>"Driver A"</i>, "alert":<b>"microsleep"</b>, "severity":<b>"critical"</b>,
+ "risk":0.712, "perclos":0.421, "uptime_ms":3723456, "ts":"", &#8230;}</pre>
+
+          <div class="res" style="margin-top:1.4cqw;">
+            <div class="res-row">
+              <span class="res-what">Device &rarr; broker, on the bench board<em>EMQX · TCP · QoS 1 · 2+ h · 0 dropped</em></span>
+              <span class="res-val hit">50 / 50 acked</span>
+              <span class="pill done">met</span>
+            </div>
+            <div class="res-row">
+              <span class="res-what">Monitor &rarr; a TCP-only broker, via the bridge<em>after the browser allows local access</em></span>
+              <span class="res-val hit">logs in</span>
+              <span class="pill done">met</span>
+            </div>
+            <div class="res-row">
+              <span class="res-what">TLS from the device, WSS to the monitor<em>certificate bundle, pasted CA, published page</em></span>
+              <span class="res-val gap">not yet run</span>
+              <span class="pill open">open</span>
+            </div>
+            <div class="res-row">
+              <span class="res-what">Last Will firing, flush after an outage<em>and frame rate while the broker is down</em></span>
+              <span class="res-val gap">not yet run</span>
+              <span class="pill open">next</span>
+            </div>
+          </div>
+          <p class="note"><b>What connecting it for real taught us:</b> a broker keeps one session per client. Ours took the monitor and the device for the same client, so each threw the other off in turn &mdash; every retry by the page knocked a drowsiness alarm off its broker. The page now stops after three such drops and says why. Give it its own read-only user.</p>
+        </div>
+      </div>
+    </div>
+  </article>
+</section>
+
+<!-- ========== 08 EQUIPMENT ========== -->
+<section class="frame" id="s8">
+  <article class="slide">
+    <div class="rail">
+      <div class="rail-num">08<span>/10</span></div>
       <div class="rail-sect">Equipment</div>
       <div class="rail-tick"></div>
     </div>
@@ -1019,11 +1328,11 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
   </article>
 </section>
 
-<!-- ========== 07 TEMPORARY RESULT ========== -->
-<section class="frame" id="s7">
+<!-- ========== 09 TEMPORARY RESULT ========== -->
+<section class="frame" id="s9">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">07<span>/08</span></div>
+      <div class="rail-num">09<span>/10</span></div>
       <div class="rail-sect">Where we are</div>
       <div class="rail-tick"></div>
     </div>
@@ -1141,11 +1450,11 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
   </article>
 </section>
 
-<!-- ========== 08 CONCLUSION ========== -->
-<section class="frame" id="s8">
+<!-- ========== 10 CONCLUSION ========== -->
+<section class="frame" id="s10">
   <article class="slide">
     <div class="rail">
-      <div class="rail-num">08<span>/08</span></div>
+      <div class="rail-num">10<span>/10</span></div>
       <div class="rail-sect">Conclusion</div>
       <div class="rail-tick"></div>
     </div>
@@ -1241,12 +1550,16 @@ figcaption b { color: var(--ink-2); font-weight: 600; }
     else if (k === 'End') { go(frames.length - 1); e.preventDefault(); }
   });
 
-  // Show the real bench photo when it is present next to this file;
-  // fall back to the drawn build diagram when it is not.
-  var photo = document.getElementById('photo');
-  if (photo) {
+  // Show a real image when one is present next to this file - the fleet
+  // monitor screenshot on slide 07, the bench photo on slide 09 - and fall
+  // back to the drawing when it is not. An image may finish loading before
+  // this runs, so check for that as well as listening for it.
+  Array.prototype.forEach.call(document.querySelectorAll('.photo'), function (photo) {
     var img = photo.querySelector('img');
-    img.addEventListener('load', function () { photo.classList.add('has-photo'); });
-  }
+    if (!img) { return; }
+    function show() { photo.classList.add('has-photo'); }
+    if (img.complete && img.naturalWidth) { show(); }
+    img.addEventListener('load', show);
+  });
 })();
 </script>

@@ -204,6 +204,92 @@ const icoBrain = ico(`
   <path d="M100 106 h26 M100 168 h26 M154 132 h26 M154 196 h26" stroke="${WHITE}"
         stroke-width="12" stroke-linecap="round"/>`);
 
+// MQTT broker: one hub, four clients on spokes.
+const icoBroker = ico(`
+  <path d="M106 116 L66 82 M174 116 L214 82 M106 164 L66 198 M174 164 L214 198"
+        stroke="${WHITE}" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="140" cy="140" r="42" stroke="${WHITE}" stroke-width="16" fill="none"/>
+  <circle cx="52" cy="70" r="24" fill="${WHITE}"/><circle cx="228" cy="70" r="24" fill="${WHITE}"/>
+  <circle cx="52" cy="210" r="24" fill="${WHITE}"/><circle cx="228" cy="210" r="24" fill="${WHITE}"/>`);
+
+// Fleet monitor: a browser window holding a card and its lines.
+const icoBrowser = ico(`
+  <rect x="30" y="50" width="220" height="180" rx="18" stroke="${WHITE}" stroke-width="16" fill="none"/>
+  <path d="M30 100 h220" stroke="${WHITE}" stroke-width="14"/>
+  <circle cx="64" cy="76" r="9" fill="${WHITE}"/><circle cx="92" cy="76" r="9" fill="${WHITE}"/>
+  <rect x="62" y="128" width="66" height="70" rx="8" fill="${WHITE}"/>
+  <path d="M154 138 h62 M154 165 h62 M154 192 h38" stroke="${WHITE}" stroke-width="14"
+        stroke-linecap="round"/>`);
+
+/* ---------------- fleet monitor drawing (960 x 690) ---------------- */
+
+// A drawing of docs/fleet-monitoring.md, with the fields the real page shows and
+// illustrative values: counters, three device cards sorted worst first (the real
+// sort), and the event timeline. The slide labels it as a drawing.
+const RED = '#D64532', GREEN = '#1F9D6B', BLUE = '#2F6FC0';
+const SANS = 'Arial,Helvetica,sans-serif', MONO = 'Consolas,Menlo,monospace';
+
+const monCard = ({ y, name, id, risk, riskColor, fill, alert, alertColor, l2, l3, dot, offline }) => `
+  <g${offline ? ' opacity="0.62"' : ''}>
+    <rect x="24" y="${y}" width="912" height="104" rx="8" fill="${offline ? 'none' : '#F4F6FA'}"
+          stroke="#D3DCEA" stroke-width="2"${offline ? ' stroke-dasharray="9 6"' : ''}/>
+    <circle cx="52" cy="${y + 36}" r="9" fill="${dot}"/>
+    <text x="74" y="${y + 45}" font-family="${SANS}" font-size="27" font-weight="bold" fill="${NAVY}">${name}</text>
+    <text x="74" y="${y + 78}" font-family="${MONO}" font-size="17" fill="${SLATE}">${id} · demo-fleet</text>
+    <text x="420" y="${y + 58}" font-family="${SANS}" font-size="44" font-weight="bold" fill="${riskColor}">${risk}</text>
+    <text x="530" y="${y + 58}" font-family="${MONO}" font-size="17" fill="${SLATE}">risk</text>
+    <rect x="420" y="${y + 72}" width="184" height="8" rx="4" fill="#E3E8F1"/>
+    ${fill ? `<rect x="420" y="${y + 72}" width="${fill}" height="8" rx="4" fill="${riskColor}"/>` : ''}
+    <text x="640" y="${y + 40}" font-family="${MONO}" font-size="19" font-weight="bold" fill="${alertColor}">${alert}</text>
+    <text x="640" y="${y + 66}" font-family="${MONO}" font-size="17" fill="${SLATE}">${l2}</text>
+    <text x="640" y="${y + 90}" font-family="${MONO}" font-size="17" fill="${SLATE}">${l3}</text>
+  </g>`;
+
+const monRow = (y, time, alert, color, who, risk, up) => `
+  <text x="24" y="${y}" font-family="${MONO}" font-size="19" fill="${SLATE}">${time}</text>
+  <rect x="132" y="${y - 18}" width="144" height="24" rx="4" fill="${color}" fill-opacity="0.15"/>
+  <text x="204" y="${y}" font-family="${MONO}" font-size="17" fill="${color}" text-anchor="middle">${alert}</text>
+  <text x="296" y="${y}" font-family="${SANS}" font-size="21" font-weight="bold" fill="${NAVY}">${who}</text>
+  <text x="428" y="${y}" font-family="${MONO}" font-size="19" fill="${NAVY}">risk ${risk}</text>
+  <text x="580" y="${y}" font-family="${MONO}" font-size="18" fill="${SLATE}">uptime ${up}</text>`;
+
+const counters = [['3', 'devices', NAVY], ['2', 'active alerts', RED],
+                  ['14', 'alerts received', NAVY], ['2', 'duplicates dropped', NAVY]];
+
+const fleetMonitor = wrap(960, 690, `
+  <rect x="0" y="0" width="960" height="690" rx="12" fill="${WHITE}"/>
+  <path d="M0 12 a12 12 0 0 1 12 -12 h936 a12 12 0 0 1 12 12 v40 h-960z" fill="#EEF2F8"/>
+  <circle cx="28" cy="26" r="8" fill="#C3CCDA"/><circle cx="54" cy="26" r="8" fill="#C3CCDA"/>
+  <circle cx="80" cy="26" r="8" fill="#C3CCDA"/>
+  <text x="116" y="33" font-family="${MONO}" font-size="20" fill="${SLATE}">docs · Fleet monitor</text>
+  <rect x="824" y="11" width="116" height="30" rx="4" fill="${GREEN}" fill-opacity="0.15"/>
+  <circle cx="846" cy="26" r="7" fill="${GREEN}"/>
+  <text x="862" y="33" font-family="${MONO}" font-size="19" font-weight="bold" fill="${GREEN}">live</text>
+  <text x="24" y="88" font-family="${MONO}" font-size="19" fill="${SLATE}">plxy/drowsyguard/demo-fleet/+/alerts</text>
+
+  ${counters.map(([n, label, color], i) => `
+    <rect x="${24 + i * 232}" y="106" width="216" height="76" rx="6" fill="none" stroke="#D3DCEA" stroke-width="2"/>
+    <text x="${44 + i * 232}" y="150" font-family="${SANS}" font-size="34" font-weight="bold" fill="${color}">${n}</text>
+    <text x="${44 + i * 232}" y="172" font-family="${MONO}" font-size="17" fill="${SLATE}">${label}</text>`).join('')}
+
+  ${monCard({ y: 204, name: 'Driver A', id: 'drowsyguard-c5e019', risk: '0.71', riskColor: RED, fill: 131,
+              alert: 'microsleep (critical)', alertColor: RED, dot: GREEN,
+              l2: 'seen 4s ago · PERCLOS 42%', l3: 'alerts 3 / 12 · up 01:02:03' })}
+  ${monCard({ y: 320, name: 'Van 3', id: 'drowsyguard-a41b77', risk: '0.58', riskColor: AMBER_D, fill: 107,
+              alert: 'drowsy (high)', alertColor: AMBER_D, dot: GREEN,
+              l2: 'seen 38s ago · PERCLOS 27%', l3: 'alerts 2 / 5 · up 00:47:12' })}
+  ${monCard({ y: 436, name: 'Driver C', id: 'drowsyguard-7e2d90', risk: '0.00', riskColor: GREEN, fill: 0,
+              alert: 'offline (last-will)', alertColor: RED, dot: RED, offline: true,
+              l2: 'seen 9m ago · PERCLOS —', l3: 'alerts 0 / 0 · up —' })}
+
+  <text x="24" y="584" font-family="${MONO}" font-size="18" letter-spacing="3" fill="${SLATE}">EVENT TIMELINE</text>
+  <line x1="24" y1="596" x2="936" y2="596" stroke="#D3DCEA" stroke-width="2"/>
+  ${monRow(622, '18:42:07', 'microsleep', RED, 'Driver A', '0.71', '01:02:03')}
+  ${monRow(650, '18:41:33', 'drowsy', AMBER_D, 'Van 3', '0.58', '00:47:12')}
+  ${monRow(678, '18:40:52', 'yawning', BLUE, 'Driver A', '0.41', '01:00:48')}
+
+  <rect x="1.5" y="1.5" width="957" height="687" rx="11" fill="none" stroke="#C9D3E3" stroke-width="3"/>`);
+
 const jobs = [
   ['comp-esp32', esp32, 1400], ['comp-amp', amp, 1400], ['comp-speaker', speaker, 1400],
   ['comp-breadboard', breadboard, 1400], ['comp-power', usbpwr, 1400],
@@ -211,6 +297,8 @@ const jobs = [
   ['ico-blink', icoBlink, 320], ['ico-camera', icoCamera, 320], ['ico-facebox', icoFaceBox, 320],
   ['ico-chip', icoChip, 320], ['ico-clock', icoClock, 320], ['ico-speaker', icoSpeaker, 320],
   ['ico-target', icoTarget, 320], ['ico-brain', icoBrain, 320],
+  ['ico-broker', icoBroker, 320], ['ico-browser', icoBrowser, 320],
+  ['fleet-monitor', fleetMonitor, 1800],
 ];
 
 // Photo crops of docs/assets/images/drowsy-guard-cover.png (1672 x 941):
